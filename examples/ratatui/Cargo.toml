@@ -1,0 +1,32 @@
+[package]
+name = "tsumugi-tui"
+version = "0.1.0"
+edition = "2021"
+description = "Ratatui sample TUI and deterministic mock worker for the tsumugi wire protocol v1"
+publish = false
+
+[[bin]]
+name = "tsumugi-tui"
+path = "src/main.rs"
+
+[[bin]]
+name = "tsumugi-mock-worker"
+path = "src/bin/tsumugi-mock-worker.rs"
+
+[lib]
+name = "tsumugi_tui"
+path = "src/lib.rs"
+
+[dependencies]
+ratatui = "=0.30.2"
+crossterm = { version = "=0.29.0", features = ["event-stream"] }
+tokio = { version = "=1.54.1", features = ["full"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+unicode-segmentation = "=1.14.0"
+unicode-width = "=0.2.3"
+libc = "=0.2.191"
+futures-util = { version = "=0.3.31", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = 2

@@ -1,0 +1,572 @@
+//! Deterministic mock worker for the tsumugi wire protocol v1 (scripted
+//! lifecycle, synthetic transcript, telemetry at 20 Hz / 1 Hz, clean exit).
+
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const SESSION_ID: &str = "69594710-f68b-47a4-a1ca-fb17416f3d15";
+const STREAM_ID: &str = "5765cb51-fdc0-4568-9904-06db78e66880";
+const BASE_WALL: &str = "2026-12-11T06:00:00Z";
+const WORKER_VERSION: &str = "0.1.0";
+
+#[derive(Debug, Clone)]
+struct MockArgs {
+    seed: u64,
+    speed: f64,
+}
+
+fn parse_args() -> MockArgs {
+    let mut seed = 1u64;
+    let mut speed = 1.0f64;
+    let argv: Vec<String> = std::env::args().collect();
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--seed" => {
+                i += 1;
+                if let Some(v) = argv.get(i) {
+                    seed = v.parse().unwrap_or(1);
+                }
+            }
+            "--speed" => {
+                i += 1;
+                if let Some(v) = argv.get(i) {
+                    speed = v.parse().unwrap_or(1.0);
+                }
+            }
+            "--help" | "-h" => {
+                print!("tsumugi-mock-worker [--seed N] [--speed F]");
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    MockArgs { seed, speed }
+}
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+fn emit(out: &mut impl Write, frame: &Value) -> std::io::Result<()> {
+    let mut line = serde_json::to_string(frame)?;
+    line.push('\n');
+    out.write_all(line.as_bytes())?;
+    out.flush()
+}
+
+fn response(id: &str, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn null_id_response(code: i64, message: &str, data: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": null, "error": {"code": code, "message": message, "data": data}})
+}
+
+fn error_response(id: &str, code: i64, message: &str, data: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message, "data": data}})
+}
+
+fn notification(method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "method": method, "params": params})
+}
+
+fn session_event(generation: i64, seq: i64, event_type: &str, payload: Value) -> Value {
+    notification(
+        "session.event",
+        json!({
+            "generation": generation,
+            "deliverySequence": seq,
+            "event": {
+                "schemaVersion": 1,
+                "sessionID": SESSION_ID,
+                "sequence": seq,
+                "type": event_type,
+                "emittedAt": BASE_WALL,
+                "payload": payload,
+            }
+        }),
+    )
+}
+
+fn segment(
+    id: &str,
+    revision: i64,
+    start_ns: i64,
+    end_ns: i64,
+    text: &str,
+    speaker: &str,
+    text_final: bool,
+) -> Value {
+    let (kind, ids) = if speaker == "S1" || speaker == "S2" {
+        ("identified", vec![speaker])
+    } else {
+        ("remote", vec![])
+    };
+    json!({
+        "id": id,
+        "revision": revision,
+        "sessionID": SESSION_ID,
+        "source": "remote",
+        "streamID": STREAM_ID,
+        "streamEpoch": 0,
+        "time": {"startNs": start_ns, "endNs": end_ns},
+        "locale": "ja-JP",
+        "text": text,
+        "words": null,
+        "speaker": {
+            "kind": kind,
+            "speakerIDs": ids,
+            "confidence": null,
+            "displayName": null
+        },
+        "textFinal": text_final,
+        "speakerFinal": text_final
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ScriptStep {
+    Started,
+    Running,
+    S1Partial,
+    S1Final,
+    S2Partial,
+    S2Final,
+    S1Long,
+    S1LongFinal,
+    Gap,
+    S2Partial2,
+    S2Removed,
+    S1After,
+}
+
+const SCRIPT: [(u64, ScriptStep); 12] = [
+    (0, ScriptStep::Started),
+    (500, ScriptStep::Running),
+    (1000, ScriptStep::S1Partial),
+    (1500, ScriptStep::S1Final),
+    (3000, ScriptStep::S2Partial),
+    (3500, ScriptStep::S2Final),
+    (5000, ScriptStep::S1Long),
+    (6000, ScriptStep::S1LongFinal),
+    (7000, ScriptStep::Gap),
+    (8000, ScriptStep::S2Partial2),
+    (8300, ScriptStep::S2Removed),
+    (9000, ScriptStep::S1After),
+];
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0
+    }
+
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    let args = parse_args();
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let (req_tx, req_rx) = mpsc::channel::<(Option<String>, String, Value)>();
+
+    let reader = std::thread::spawn(move || {
+        let reader = BufReader::new(stdin.lock());
+        for line in reader.lines() {
+            let Ok(line) = line else { break };
+            let v: Value = match serde_json::from_str(&line) {
+                Ok(v) => v,
+                Err(_) => {
+                    let _ = req_tx.send((None, "__parse_error__".to_string(), Value::Null));
+                    continue;
+                }
+            };
+            let id = v.get("id").and_then(Value::as_str).map(|s| s.to_string());
+            let method = v
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let params = v.get("params").cloned().unwrap_or(Value::Null);
+            let _ = req_tx.send((id, method, params));
+        }
+    });
+
+    let mut rng = Rng(args.seed);
+    let start = Instant::now();
+    let mut session_running = false;
+    let mut session_seq: i64 = 0;
+    let mut delivery: i64 = 0;
+    let mut last_step: usize = 0;
+    let mut last_audio_ms = 0u128;
+    let mut last_metrics_ms = 0u128;
+    let mut shutdown = false;
+
+    loop {
+        let (id, method, params) = match req_rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(req) => req,
+            Err(mpsc::RecvTimeoutError::Timeout) => (None, String::new(), Value::Null),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        match (id.as_deref(), method.as_str()) {
+            (Some(id), "initialize") => {
+                let _ = emit(
+                    &mut out,
+                    &response(
+                        id,
+                        json!({
+                            "protocolVersion": 1,
+                            "workerVersion": WORKER_VERSION,
+                            "coreSchemaVersion": 1,
+                            "mock": true,
+                            "capabilities": {
+                                "locales": ["ja-JP", "en-US"],
+                                "diarization": true,
+                                "microphone": true,
+                                "audioLevels": true,
+                                "spectrum": false
+                            }
+                        }),
+                    ),
+                );
+            }
+            (Some(id), "sources.list") => {
+                let _ = emit(
+                    &mut out,
+                    &response(
+                        id,
+                        json!({
+                            "sources": [
+                                {"kind": "application", "id": "mock-app-1", "displayName": "Mock Meeting App (SIMULATED)", "bundleID": "com.example.mock-meeting", "pid": 4242},
+                                {"kind": "inputDevice", "id": "Mock Input (SIMULATED)", "displayName": "Mock Input (SIMULATED)", "deviceUID": "mock-input-uid"}
+                            ]
+                        }),
+                    ),
+                );
+            }
+            (Some(id), "preflight.check" | "assets.status") => {
+                let _ = emit(
+                    &mut out,
+                    &response(
+                        id,
+                        json!({
+                            "canStart": true,
+                            "blockers": [],
+                            "assetStates": [{"assetId": format!("speech:{}", params.get("config").and_then(|c| c.get("localeIdentifier")).and_then(Value::as_str).unwrap_or("ja-JP")), "status": "ready", "progress": null}],
+                            "permissionStates": [{"kind": "systemAudio", "status": "unknown"}]
+                        }),
+                    ),
+                );
+            }
+            (Some(id), "assets.install") => {
+                let _ = emit(&mut out, &response(id, json!({"operationId": "mock-op-1"})));
+            }
+            (Some(id), "operations.cancel") => {
+                let _ = emit(&mut out, &response(id, json!({"accepted": true})));
+            }
+            (Some(id), "permissions.request") => {
+                let _ = emit(
+                    &mut out,
+                    &response(id, json!({"status": "unknown", "userAction": null})),
+                );
+            }
+            (Some(id), "session.start") => {
+                if session_running {
+                    let _ = emit(
+                        &mut out,
+                        &error_response(
+                            id,
+                            -32002,
+                            "a session is already active",
+                            json!({"code": "invalidState", "recoverable": true, "userAction": "stop the active session first", "details": null}),
+                        ),
+                    );
+                } else {
+                    session_running = true;
+                    session_seq = 0;
+                    delivery = 0;
+                    session_done = false;
+                    last_step = 0;
+                    let _ = emit(
+                        &mut out,
+                        &response(id, json!({"sessionId": SESSION_ID, "accepted": true})),
+                    );
+                }
+            }
+            (Some(id), "session.snapshot") => {
+                let _ = emit(
+                    &mut out,
+                    &response(
+                        id,
+                        json!({
+                            "sessionId": SESSION_ID,
+                            "generation": 1,
+                            "state": if session_running { "running" } else { "idle" },
+                            "configuration": null,
+                            "sources": [],
+                            "micActive": false,
+                            "diarizationActive": true,
+                            "diarizationDegraded": false,
+                            "gapCount": 1,
+                            "droppedFramesTotal": 12,
+                            "lastSequence": session_seq,
+                            "startedAt": BASE_WALL,
+                            "incomplete": false,
+                            "deliveryBaseline": delivery,
+                            "segments": [],
+                            "truncated": false,
+                            "truncatedBeforeNs": null,
+                            "warnings": [],
+                            "storage": null
+                        }),
+                    ),
+                );
+            }
+            (Some(id), "session.stop") => {
+                if !session_running {
+                    let _ = emit(
+                        &mut out,
+                        &error_response(
+                            id,
+                            -32003,
+                            "no active session",
+                            json!({"code": "invalidState", "recoverable": true, "userAction": "start a session first", "details": null}),
+                        ),
+                    );
+                } else {
+                    let _ = emit(
+                        &mut out,
+                        &response(id, json!({"sessionId": SESSION_ID, "accepted": true})),
+                    );
+                    let _ = emit(
+                        &mut out,
+                        &session_event(
+                            1,
+                            next_seq(&mut session_seq, &mut delivery),
+                            "state.changed",
+                            json!({"state": "stopping", "reason": "stopRequested"}),
+                        ),
+                    );
+                    let _ = emit(
+                        &mut out,
+                        &session_event(
+                            1,
+                            next_seq(&mut session_seq, &mut delivery),
+                            "session.ended",
+                            json!({
+                                "reason": "consumerStop",
+                                "durationNs": start.elapsed().as_nanos() as i64,
+                                "finalSegmentCount": 4,
+                                "gapCount": 1,
+                                "incomplete": false,
+                                "detail": null
+                            }),
+                        ),
+                    );
+                    session_running = false;
+                }
+            }
+            (Some(id), "session.export") => {
+                let _ = emit(
+                    &mut out,
+                    &error_response(
+                        id,
+                        -32006,
+                        "mock worker does not implement session.export",
+                        json!({"code": "unsupportedCapability", "recoverable": true, "userAction": "use the real worker for export", "details": null}),
+                    ),
+                );
+            }
+            (Some(id), "worker.shutdown") => {
+                let _ = emit(&mut out, &response(id, json!({"accepted": true})));
+                shutdown = true;
+            }
+            (Some(id), _) => {
+                let _ = emit(
+                    &mut out,
+                    &error_response(
+                        id,
+                        -32601,
+                        &format!("method not found: {method}"),
+                        json!({"code": "internal", "recoverable": false, "userAction": null, "details": null}),
+                    ),
+                );
+            }
+            (None, "__parse_error__") => {
+                let _ = emit(
+                    &mut out,
+                    &null_id_response(
+                        -32700,
+                        "parse error",
+                        json!({"code": "internal", "recoverable": false, "userAction": null, "details": null}),
+                    ),
+                );
+            }
+            (None, _) => {}
+        }
+
+        if session_running {
+            run_script(
+                &args,
+                &start,
+                &mut last_step,
+                &mut session_seq,
+                &mut delivery,
+                &mut out,
+            );
+            emit_telemetry(
+                &args,
+                &start,
+                &mut rng,
+                &mut last_audio_ms,
+                &mut last_metrics_ms,
+                &mut out,
+            );
+        }
+
+        if shutdown {
+            break;
+        }
+    }
+
+    drop(req_rx);
+    let _ = reader.join();
+    std::process::ExitCode::SUCCESS
+}
+
+fn next_seq(session_seq: &mut i64, delivery: &mut i64) -> i64 {
+    *session_seq += 1;
+    *delivery += 1;
+    *session_seq
+}
+
+fn pacing(args: &MockArgs, target_ms: u128, start: &Instant) -> bool {
+    if args.speed == 0.0 {
+        return true;
+    }
+    let elapsed_ms = start.elapsed().as_millis() as f64 * args.speed;
+    elapsed_ms >= target_ms as f64
+}
+
+fn run_script(
+    args: &MockArgs,
+    start: &Instant,
+    last_step: &mut usize,
+    session_seq: &mut i64,
+    delivery: &mut i64,
+    out: &mut impl Write,
+) {
+    while *last_step < SCRIPT.len() {
+        let (at_ms, step) = SCRIPT[*last_step];
+        if !pacing(args, at_ms as u128, start) {
+            break;
+        }
+        let seq = next_seq(session_seq, delivery);
+        let frame = match step {
+            ScriptStep::Started => session_event(
+                1,
+                seq,
+                "session.started",
+                json!({
+                    "actualSources": [
+                        {"kind": "outputProcess", "id": "mock-app-1", "displayName": "Mock Meeting App (SIMULATED)", "bundleID": "com.example.mock-meeting", "pid": 4242}
+                    ],
+                    "startWallTime": BASE_WALL,
+                    "configuration": {
+                        "localeIdentifier": "ja-JP",
+                        "remote": {"kind": "bundleID", "bundleID": "com.example.mock-meeting"},
+                        "microphoneDeviceUID": null,
+                        "diarization": "streaming",
+                        "storage": {"enabled": true}
+                    }
+                }),
+            ),
+            ScriptStep::Running => session_event(1, seq, "state.changed", json!({"state": "running", "reason": "startRequested"})),
+            ScriptStep::S1Partial => session_event(1, seq, "segment.upsert", segment("seg-1", 1, 1_000_000_000, 2_000_000_000, "おはようございます、", "S1", false)),
+            ScriptStep::S1Final => session_event(1, seq, "segment.upsert", segment("seg-1", 2, 1_000_000_000, 2_000_000_000, "おはようございます。会議を始めます。", "S1", true)),
+            ScriptStep::S2Partial => session_event(1, seq, "segment.upsert", segment("seg-2", 1, 3_000_000_000, 4_000_000_000, "それでは、", "S2", false)),
+            ScriptStep::S2Final => session_event(1, seq, "segment.upsert", segment("seg-2", 2, 3_000_000_000, 4_000_000_000, "それでは、議題に入りましょう。", "S2", true)),
+            ScriptStep::S1Long => session_event(1, seq, "segment.upsert", segment("seg-3", 1, 5_000_000_000, 6_000_000_000, "本日の議題は三つあります。まず予算について、次にスケジュール、最後に人事の件についてです。", "S1", false)),
+            ScriptStep::S1LongFinal => session_event(1, seq, "segment.upsert", segment("seg-3", 2, 5_000_000_000, 6_000_000_000, "本日の議題は三つあります。まず予算について、次にスケジュール、最後に人事の件についてです。", "S1", true)),
+            ScriptStep::Gap => session_event(1, seq, "audio.gap", json!({
+                "source": "remote",
+                "streamID": STREAM_ID,
+                "epoch": 0,
+                "range": {"startNs": 7_000_000_000, "endNs": 7_800_000_000},
+                "reason": "mock-gap",
+                "droppedFrames": 12
+            })),
+            ScriptStep::S2Partial2 => session_event(1, seq, "segment.upsert", segment("seg-4", 1, 8_000_000_000, 9_000_000_000, "これは削除されるセグメントです。", "S2", false)),
+            ScriptStep::S2Removed => session_event(1, seq, "segment.remove", json!({"id": "seg-4", "revision": 2, "source": "remote"})),
+            ScriptStep::S1After => session_event(1, seq, "segment.upsert", segment("seg-5", 1, 9_000_000_000, 10_000_000_000, "ご清聴ありがとうございました。", "S1", true)),
+        };
+        if emit(out, &frame).is_err() {
+            break;
+        }
+        *last_step += 1;
+    }
+}
+
+fn emit_telemetry(
+    args: &MockArgs,
+    start: &Instant,
+    rng: &mut Rng,
+    last_audio_ms: &mut u128,
+    last_metrics_ms: &mut u128,
+    out: &mut impl Write,
+) {
+    let now_ms = start.elapsed().as_millis();
+    let audio_due = args.speed == 0.0 || now_ms.saturating_sub(*last_audio_ms) >= 50;
+    if audio_due {
+        *last_audio_ms = now_ms;
+        let t = now_ms as f64 / 1000.0;
+        let jitter = (rng.unit() - 0.5) * 2.0;
+        let rms = -30.0 + 12.0 * (t * 3.0).sin() + jitter;
+        let peak = rms + 8.0 + jitter.abs();
+        let at_ns = (now_ms * 1_000_000) as i64;
+        let frame = notification(
+            "telemetry.audio",
+            json!({
+                "sessionId": SESSION_ID,
+                "streamId": STREAM_ID,
+                "source": "remote",
+                "atNs": at_ns,
+                "rmsDbfs": rms,
+                "peakDbfs": peak
+            }),
+        );
+        let _ = emit(out, &frame);
+    }
+    let metrics_due = args.speed == 0.0 || now_ms.saturating_sub(*last_metrics_ms) >= 1000;
+    if metrics_due {
+        *last_metrics_ms = now_ms;
+        let frame = notification(
+            "telemetry.metrics",
+            json!({
+                "sessionId": SESSION_ID,
+                "cpuPercent": 12.3,
+                "rssBytes": 48_000_000i64,
+                "asrLagMs": 800.0,
+                "gapCount": 1,
+                "diarizationState": "active",
+                "queueHighWater": 3
+            }),
+        );
+        let _ = emit(out, &frame);
+    }
+}

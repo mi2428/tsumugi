@@ -40,7 +40,7 @@ let package = Package(
         // stdio JSON-RPC worker (SPEC_TUI.md): wire DTO projection, framing,
         // dispatcher, session bridge. Consumes only public Core/Native API.
         .target(name: "TsumugiRPC", dependencies: [
-            "TsumugiCore", "TsumugiNative", "TsumugiStorage",
+            "TsumugiCore", "TsumugiNative", "TsumugiStorage", "TsumugiAudio",
         ]),
         // tsumugi-worker executable: bootstrap, signal handling, stdio drains.
         .executableTarget(name: "TsumugiWorker", dependencies: [
