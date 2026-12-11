@@ -1,11 +1,18 @@
 use ratatui::backend::Backend;
 use ratatui::backend::TestBackend;
+use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
 use shiina::app::{AppState, UiEvent};
 use shiina::rpc::dto::{
     AudioSourceKind, Capabilities, SpeakerAttribution, SpeakerKind, TelemetryAudio, TimeSpan,
     TranscriptSegment,
 };
+
+const DIM: Color = Color::Rgb(166, 173, 200);
+const FG: Color = Color::Rgb(205, 214, 244);
+const BADGE_SYS_FG: Color = Color::Rgb(17, 17, 27);
+const BADGE_SYS_BG: Color = Color::Rgb(116, 199, 236);
+const SPEAKER1: Color = Color::Rgb(137, 180, 250);
 
 fn seg(id: &str, revision: i64, start_ns: i64, text: &str, text_final: bool) -> TranscriptSegment {
     TranscriptSegment {
@@ -34,7 +41,12 @@ fn seg(id: &str, revision: i64, start_ns: i64, text: &str, text_final: bool) -> 
 }
 
 fn app_with_transcript() -> AppState {
-    let mut app = AppState::new("ja-JP".to_string(), false, 30);
+    let mut app = AppState::new(
+        "ja-JP".to_string(),
+        false,
+        30,
+        shiina::theme::Theme::mocha(),
+    );
     app.reduce(UiEvent::HandshakeOk {
         mock: true,
         caps: Capabilities::default(),
@@ -128,7 +140,7 @@ fn draw_at(width: u16, height: u16) -> (Terminal<TestBackend>, String) {
     app.reduce(UiEvent::Tick(1.0));
     app.dirty = true;
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    terminal.draw(|f| shiina::ui::render(f, &app)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let text = buffer_to_string(&terminal);
     (terminal, text)
 }
@@ -138,10 +150,13 @@ fn renders_at_100x30() {
     let (_t, text) = draw_at(100, 30);
     let flat = compact(&text);
     assert!(text.contains("SIMULATION"), "mock badge missing:\n{text}");
-    assert!(text.contains("REMOTE"), "audio panel missing:\n{text}");
-    assert!(text.contains("ME"), "ME panel missing:\n{text}");
+    assert!(text.contains("SYSTEM"), "SYSTEM panel missing:\n{text}");
+    assert!(text.contains("MIC"), "MIC panel missing:\n{text}");
+    assert!(!text.contains("REMOTE"), "legacy REMOTE label:\n{text}");
+    assert!(!compact(&text).contains("[ME]"), "legacy ME label:\n{text}");
+    assert!(text.contains("[SYS]"), "source badge missing:\n{text}");
     assert!(
-        text.contains("transcript"),
+        text.contains("TRANSCRIPT"),
         "transcript block missing:\n{text}"
     );
     assert!(
@@ -189,7 +204,7 @@ fn degrades_to_resize_prompt_when_tiny() {
     });
     app.dirty = true;
     let mut terminal = Terminal::new(TestBackend::new(30, 8)).unwrap();
-    terminal.draw(|f| shiina::ui::render(f, &app)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let text = buffer_to_string(&terminal);
     assert!(
         text.contains("resize"),
@@ -201,12 +216,12 @@ fn degrades_to_resize_prompt_when_tiny() {
 fn partial_segment_renders_italic_marker() {
     let mut app = app_with_transcript();
     app.reduce(UiEvent::Resized {
-        width: 100,
+        width: 120,
         height: 30,
     });
     app.dirty = true;
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-    terminal.draw(|f| shiina::ui::render(f, &app)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let text = buffer_to_string(&terminal);
     assert!(
         compact(&text).contains("まだ確定していない文字列"),
@@ -218,6 +233,117 @@ fn partial_segment_renders_italic_marker() {
     );
 }
 
+fn cell_at(t: &Terminal<TestBackend>, x: u16, y: u16) -> (Color, Color, Modifier) {
+    let c = t
+        .backend()
+        .buffer()
+        .cell((x, y))
+        .expect("cell must exist inside the buffer");
+    (c.fg, c.bg, c.modifier)
+}
+
+fn find_symbol(t: &Terminal<TestBackend>, symbol: &str) -> Option<(u16, u16)> {
+    let area = t.backend().size().unwrap();
+    for y in 0..area.height {
+        for x in 0..area.width {
+            if let Some(c) = t.backend().buffer().cell((x, y)) {
+                if c.symbol() == symbol {
+                    return Some((x, y));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_text(t: &Terminal<TestBackend>, needle: &str) -> Option<(u16, u16)> {
+    let area = t.backend().size().unwrap();
+    for y in 0..area.height {
+        let mut row = String::new();
+        for x in 0..area.width {
+            if let Some(c) = t.backend().buffer().cell((x, y)) {
+                row.push_str(c.symbol());
+            }
+        }
+        if let Some(byte) = row.find(needle) {
+            let col = row[..byte].chars().count() as u16;
+            return Some((col, y));
+        }
+    }
+    None
+}
+
+fn find_all_symbols(t: &Terminal<TestBackend>, symbol: &str) -> Vec<(u16, u16)> {
+    let area = t.backend().size().unwrap();
+    let mut hits = Vec::new();
+    for y in 0..area.height {
+        for x in 0..area.width {
+            if let Some(c) = t.backend().buffer().cell((x, y)) {
+                if c.symbol() == symbol {
+                    hits.push((x, y));
+                }
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn pending_partial_cells_are_dim_italic_with_cursor() {
+    let (t, _text) = draw_at(100, 30);
+    // 確 is unique to the pending segment (final text has 始めます).
+    let (x, y) = find_symbol(&t, "確").expect("pending CJK text cell");
+    let (fg, _bg, modifier) = cell_at(&t, x, y);
+    assert_eq!(fg, DIM, "pending text must use the dim role");
+    assert!(
+        modifier.contains(Modifier::ITALIC),
+        "pending must be italic"
+    );
+    // The meter bar also draws a ▌ peak marker; the transcript cursor is the
+    // one on/below the pending text row.
+    let cursor = find_all_symbols(&t, "▌")
+        .into_iter()
+        .find(|(_x, cy)| *cy >= y)
+        .expect("pending cursor");
+    let (cfg, _cbg, _cm) = cell_at(&t, cursor.0, cursor.1);
+    assert_eq!(cfg, DIM, "cursor must use the dim role");
+}
+
+#[test]
+fn final_text_cells_use_plain_fg_without_italic() {
+    let (t, _text) = draw_at(100, 30);
+    let (x, y) = find_symbol(&t, "お").expect("final CJK text cell");
+    let (fg, _bg, modifier) = cell_at(&t, x, y);
+    assert_eq!(fg, FG, "final text must use the plain fg role");
+    assert!(
+        !modifier.contains(Modifier::ITALIC),
+        "final must not be italic"
+    );
+}
+
+#[test]
+fn source_badge_cells_use_badge_colors() {
+    let (t, _text) = draw_at(100, 30);
+    let (x, y) = find_text(&t, "[SYS]").expect("[SYS] badge");
+    for dx in 0..5u16 {
+        let (fg, bg, _modifier) = cell_at(&t, x + dx, y);
+        assert_eq!(fg, BADGE_SYS_FG, "badge fg at dx={dx}");
+        assert_eq!(bg, BADGE_SYS_BG, "badge bg at dx={dx}");
+    }
+}
+
+#[test]
+fn speaker_label_cells_use_speaker_color_and_bold() {
+    let (t, _text) = draw_at(100, 30);
+    let (x, y) = find_text(&t, "Speaker 01").expect("speaker label");
+    let (fg, _bg, modifier) = cell_at(&t, x, y);
+    assert_eq!(fg, SPEAKER1, "speaker label must use the S1 palette color");
+    assert!(
+        modifier.contains(Modifier::BOLD),
+        "speaker label must be bold"
+    );
+}
+
 #[test]
 fn help_modal_shows_key_contract() {
     let mut app = app_with_transcript();
@@ -226,7 +352,7 @@ fn help_modal_shows_key_contract() {
     )));
     app.dirty = true;
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-    terminal.draw(|f| shiina::ui::render(f, &app)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let text = buffer_to_string(&terminal);
     for key in ["s", "x", "c", "a", "f", "d", "e", "?", "Esc", "q", "Ctrl-C"] {
         assert!(text.contains(key), "help modal missing key {key}:\n{text}");

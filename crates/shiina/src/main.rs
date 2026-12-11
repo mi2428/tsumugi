@@ -9,12 +9,14 @@ use crossterm::event::{Event as CEvent, EventStream};
 use crossterm::tty::IsTty;
 use futures_util::StreamExt;
 use shiina::app::{AppState, SessionPhase, UiEvent};
-use shiina::cli::{parse, CliOptions, SourceKind};
+use shiina::cli::{discover_worker, parse, CliOptions, SourceKind};
+use shiina::config::{self, Config};
 use shiina::rpc::client::{ClientError, ClientEvent, HANDSHAKE_TIMEOUT, QUERY_TIMEOUT};
 use shiina::rpc::dto::{
     CaptureSelection, ClientInfo, InitializeParams, SessionConfig, StorageConfig,
 };
 use shiina::terminal::TuiGuard;
+use shiina::theme::Theme;
 use shiina::ui::keys;
 use shiina::worker::{drain_stderr, spawn_worker, terminate_worker, StderrCapture};
 
@@ -55,28 +57,33 @@ fn run(opts: CliOptions) -> Result<(), ExitCode> {
     runtime.block_on(async_run(opts))
 }
 
+fn resolve_theme(opts: &CliOptions) -> Result<Theme, String> {
+    let config: Config = config::load()?;
+    let env = std::env::var("SHIINA_THEME").ok();
+    shiina::theme::resolve(opts.theme, env.as_deref(), config.theme)
+}
+
 fn resolve_argv(opts: &CliOptions) -> Result<Vec<String>, String> {
-    if opts.mock {
-        let exe = std::env::current_exe()
-            .map_err(|e| format!("cannot resolve current exe: {e}"))?
-            .parent()
-            .ok_or("no parent dir for current exe")?
-            .join("shiina-mock-worker");
-        if !exe.exists() {
-            return Err(format!("mock worker not found at {}", exe.display()));
-        }
-        let mut argv = vec![exe.to_string_lossy().to_string()];
-        argv.push("--seed".to_string());
-        argv.push(opts.seed.to_string());
-        argv.push("--speed".to_string());
-        argv.push(format!("{}", opts.speed));
-        return Ok(argv);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let cwd = std::env::current_dir().ok();
+    let env = std::env::var("TSUMUGI_WORKER").ok();
+    let path_var = std::env::var("PATH").ok();
+    match discover_worker(
+        opts.worker_path.as_deref(),
+        env.as_deref(),
+        exe_dir.as_deref(),
+        cwd.as_deref(),
+        path_var.as_deref(),
+    ) {
+        Some((path, _source)) => Ok(vec![path]),
+        None => Err(
+            "no worker found; pass --worker PATH or set TSUMUGI_WORKER (searched \
+             sibling tsumugi-worker, .build/release/, PATH)"
+                .to_string(),
+        ),
     }
-    let path = opts
-        .worker_path
-        .clone()
-        .ok_or("either --worker PATH or --mock is required")?;
-    Ok(vec![path])
 }
 
 fn build_config(opts: &CliOptions) -> SessionConfig {
@@ -105,6 +112,13 @@ fn build_config(opts: &CliOptions) -> SessionConfig {
 }
 
 async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
+    let theme = match resolve_theme(&opts) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("shiina: {e}");
+            return Err(ExitCode::from(2));
+        }
+    };
     let argv = match resolve_argv(&opts) {
         Ok(a) => a,
         Err(e) => {
@@ -115,7 +129,7 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
     let mut worker = match spawn_worker(&argv).await {
         Ok(w) => w,
         Err(e) => {
-            eprintln!("shiina: failed to spawn worker: {e}");
+            eprintln!("shiina: failed to spawn worker {}: {e}", argv[0]);
             return Err(ExitCode::from(1));
         }
     };
@@ -125,7 +139,8 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
     let (client, mut events_rx, mut telemetry_rx, _reader_handle) =
         shiina::rpc::client::RpcClient::spawn(worker.stdout, worker.stdin);
 
-    let mut app = AppState::new(opts.locale.clone(), opts.reduced_motion, opts.fps);
+    let mut app = AppState::new(opts.locale.clone(), opts.reduced_motion, opts.fps, theme);
+    app.speakers_enabled = opts.diarization == "streaming";
     app.conn = shiina::app::ConnState::Handshaking;
 
     let init_params = serde_json::to_value(InitializeParams {
@@ -231,10 +246,11 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
 
     let bench = std::env::var("TSUMUGI_BENCH").is_ok();
     let mut frame_times: Vec<Duration> = Vec::new();
+    let snapshot_in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
     loop {
         if app.dirty {
             let draw_start = std::time::Instant::now();
-            let _ = tui.terminal.draw(|f| shiina::ui::render(f, &app));
+            let _ = tui.terminal.draw(|f| shiina::ui::render(f, &mut app));
             if bench {
                 frame_times.push(draw_start.elapsed());
             }
@@ -253,6 +269,23 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
                     }
                     Some(Ok(CEvent::Resize(w, h))) => {
                         app.reduce(UiEvent::Resized { width: w, height: h });
+                    }
+                    Some(Ok(CEvent::Mouse(m))) => {
+                        use crossterm::event::MouseButton;
+                        use shiina::app::MouseAction;
+                        let action = match m.kind {
+                            crossterm::event::MouseEventKind::ScrollUp => Some(MouseAction::ScrollUp),
+                            crossterm::event::MouseEventKind::ScrollDown => {
+                                Some(MouseAction::ScrollDown)
+                            }
+                            crossterm::event::MouseEventKind::Down(MouseButton::Left) => {
+                                Some(MouseAction::Click(m.column, m.row))
+                            }
+                            _ => None,
+                        };
+                        if let Some(action) = action {
+                            app.reduce(UiEvent::Mouse(action));
+                        }
                     }
                     Some(Ok(_)) => {}
                     Some(Err(e)) => eprintln!("shiina: input error: {e}"),
@@ -311,6 +344,27 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
         }
         if app.quit_requested {
             break;
+        }
+        if (app.needs_snapshot || app.needs_resync)
+            && !snapshot_in_flight.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            app.needs_snapshot = false;
+            let client = client.clone();
+            let tx = ui_tx.clone();
+            let in_flight = snapshot_in_flight.clone();
+            tokio::spawn(async move {
+                let result = client
+                    .request("session.snapshot", serde_json::json!({}), QUERY_TIMEOUT)
+                    .await;
+                if let Ok(value) = result {
+                    if let Ok(snap) =
+                        serde_json::from_value::<shiina::rpc::dto::SnapshotResult>(value)
+                    {
+                        tx.send(UiEvent::Snapshot(snap)).await.ok();
+                    }
+                }
+                in_flight.store(false, std::sync::atomic::Ordering::Relaxed);
+            });
         }
     }
 

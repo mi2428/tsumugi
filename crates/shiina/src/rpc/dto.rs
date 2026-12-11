@@ -279,10 +279,11 @@ impl TranscriptSegment {
             + 256
     }
 
-    /// Stable speaker label for display; never a real name.
+    /// Stable speaker label for display; never a real name. Mic self
+    /// attribution is recognizer-assumed, so label it as such.
     pub fn speaker_label(&self) -> String {
         match self.speaker.kind {
-            SpeakerKind::Self_ => "Me".to_string(),
+            SpeakerKind::Self_ => "Self (assumed)".to_string(),
             SpeakerKind::Remote if self.speaker.speaker_ids.is_empty() => "Remote".to_string(),
             SpeakerKind::Unknown if self.speaker.speaker_ids.is_empty() => "Unknown".to_string(),
             SpeakerKind::Overlap => "Overlap".to_string(),
@@ -304,6 +305,34 @@ impl TranscriptSegment {
                 } else {
                     format!("Speakers {}", ids.join("+"))
                 }
+            }
+        }
+    }
+
+    /// Speaker shown in the transcript only when diarization actually
+    /// attributed one; diarization-off runs stay source-badge only.
+    pub fn speaker_display(&self) -> Option<String> {
+        match self.speaker.kind {
+            SpeakerKind::Self_ => Some("Self (assumed)".to_string()),
+            SpeakerKind::Overlap => Some("Overlap".to_string()),
+            SpeakerKind::Identified | SpeakerKind::Remote
+                if !self.speaker.speaker_ids.is_empty() =>
+            {
+                Some(self.speaker_label())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn speaker_color(&self, theme: &crate::theme::Theme) -> ratatui::style::Color {
+        match self.speaker.kind {
+            SpeakerKind::Self_ => theme.speaker_self,
+            SpeakerKind::Overlap => theme.speaker_overlap,
+            SpeakerKind::Unknown if self.speaker.speaker_ids.is_empty() => theme.speaker_unknown,
+            _ => {
+                let mut ids = self.speaker.speaker_ids.clone();
+                ids.sort();
+                theme.speaker_color(ids.first().map(String::as_str).unwrap_or("?"))
             }
         }
     }
@@ -507,6 +536,20 @@ pub struct TelemetryAudio {
     pub rms_dbfs: Option<f64>,
     #[serde(default)]
     pub peak_dbfs: Option<f64>,
+}
+
+/// Additive `telemetry.spectrum`: normalized magnitude bins (0..1), newest
+/// frame replaces the previous one. Workers that cannot compute it simply
+/// never send it and keep `capabilities.spectrum` unset.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpectrumTelemetry {
+    pub session_id: String,
+    pub stream_id: String,
+    pub source: AudioSourceKind,
+    pub at_ns: i64,
+    #[serde(default)]
+    pub bins: Vec<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]

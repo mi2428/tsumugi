@@ -19,6 +19,9 @@ pub struct AudioMeter {
     pub display: f64,
     pub peak: f64,
     pub peak_hold_until: Option<f64>,
+    /// Sticky: once the signal touches full scale, keep the clip flag until
+    /// the meter is reset with a new session.
+    pub clipped: bool,
     pub last_sample_now: Option<f64>,
     pub last_at_ns: Option<i64>,
     pub history: VecDeque<f64>,
@@ -31,6 +34,7 @@ impl Default for AudioMeter {
             display: 0.0,
             peak: 0.0,
             peak_hold_until: None,
+            clipped: false,
             last_sample_now: None,
             last_at_ns: None,
             history: VecDeque::with_capacity(HISTORY_LEN),
@@ -76,6 +80,9 @@ impl AudioMeter {
         if let Some(p) = map_dbfs(peak_dbfs) {
             if p >= self.peak || self.peak_hold_until.is_none_or(|h| now >= h) {
                 self.peak = p;
+            }
+            if p >= 0.995 {
+                self.clipped = true;
             }
             self.peak_hold_until = Some(now + PEAK_HOLD_S);
         }

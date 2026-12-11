@@ -52,7 +52,12 @@ fn envelope(
 }
 
 fn started_app() -> AppState {
-    let mut app = AppState::new("ja-JP".to_string(), false, 30);
+    let mut app = AppState::new(
+        "ja-JP".to_string(),
+        false,
+        30,
+        shiina::theme::Theme::mocha(),
+    );
     app.reduce(UiEvent::HandshakeOk {
         mock: true,
         caps: Capabilities::default(),

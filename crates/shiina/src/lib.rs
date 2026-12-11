@@ -1,8 +1,10 @@
 pub mod animation;
 pub mod app;
 pub mod cli;
+pub mod config;
 pub mod rpc;
 pub mod terminal;
+pub mod theme;
 pub mod transcript;
 pub mod ui;
 pub mod worker;

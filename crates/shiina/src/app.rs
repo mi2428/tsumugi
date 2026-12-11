@@ -2,16 +2,21 @@
 
 use crate::animation::AudioMeter;
 use crate::rpc::dto::{
-    Capabilities, EndedPayload, SessionConfig, SnapshotResult, TelemetryAudio, TelemetryMetrics,
-    TranscriptSegment, WarningPayload,
+    Capabilities, EndedPayload, SessionConfig, SnapshotResult, SpectrumTelemetry, TelemetryAudio,
+    TelemetryMetrics, TranscriptSegment, WarningPayload,
 };
 use crate::rpc::{client::TelemetrySlot, dto::SourceRecord};
+use crate::theme::Theme;
 use crate::transcript::{SortKey, TranscriptStore};
+use ratatui::layout::Rect;
+use ratatui::style::Color;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use unicode_width::UnicodeWidthStr;
 
 pub const MAX_WARNINGS: usize = 100;
 pub const STALE_AUDIO_WARN_MS: i64 = 1_000;
+pub const MAX_METRICS_HISTORY: usize = 120;
+pub const SPECTRUM_MAX_BINS: usize = 128;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnState {
@@ -98,11 +103,51 @@ pub struct ExportResultView {
     pub incomplete: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SpectrumState {
+    pub bins: Vec<f64>,
+    pub at_ns: i64,
+    pub last_now: Option<f64>,
+}
+
+impl SpectrumState {
+    pub fn is_stale(&self, now: f64) -> bool {
+        self.last_now
+            .is_none_or(|last| now - last > crate::animation::STALE_AFTER_S)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseAction {
+    ScrollUp,
+    ScrollDown,
+    Click(u16, u16),
+}
+
+/// Geometry of the transcript viewport, refreshed every draw; lets mouse
+/// clicks map a terminal row back to the rendered segment.
+#[derive(Debug, Clone)]
+pub struct TranscriptHit {
+    pub area: Rect,
+    pub line_to_seg: Vec<Option<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpeakerStat {
+    pub label: String,
+    pub color: Color,
+    pub talk_secs: u64,
+    pub last_end_ns: i64,
+    pub segments: usize,
+}
+
 #[derive(Debug)]
 pub struct AppState {
+    pub theme: Theme,
     pub locale: String,
     pub reduced_motion: bool,
     pub fps: u32,
+    pub speakers_enabled: bool,
     pub conn: ConnState,
     pub caps: Option<Capabilities>,
     pub mock: bool,
@@ -116,7 +161,14 @@ pub struct AppState {
     pub last_delivery: i64,
     pub needs_resync: bool,
     pub audio: BTreeMap<String, AudioMeter>,
+    pub spectrum: BTreeMap<String, SpectrumState>,
     pub metrics: Option<TelemetryMetrics>,
+    pub metrics_history: VecDeque<TelemetryMetrics>,
+    pub selected_segment: Option<String>,
+    pub session_started_at: Option<f64>,
+    pub dropped_frames_total: Option<i64>,
+    pub needs_snapshot: bool,
+    pub layout_hit: Option<std::rc::Rc<TranscriptHit>>,
     pub warnings: WarningLog,
     pub gap_count: u64,
     pub viewport: ViewportState,
@@ -156,6 +208,7 @@ pub enum UiEvent {
     StderrTail(Vec<String>, (u64, u64)),
     WorkerExited(i32),
     Key(crate::ui::keys::KeyAction),
+    Mouse(MouseAction),
     Tick(f64),
     Resized {
         width: u16,
@@ -164,8 +217,9 @@ pub enum UiEvent {
 }
 
 impl AppState {
-    pub fn new(locale: String, reduced_motion: bool, fps: u32) -> Self {
+    pub fn new(locale: String, reduced_motion: bool, fps: u32, theme: Theme) -> Self {
         AppState {
+            theme,
             locale,
             reduced_motion,
             fps,
@@ -182,7 +236,14 @@ impl AppState {
             last_delivery: 0,
             needs_resync: false,
             audio: BTreeMap::new(),
+            spectrum: BTreeMap::new(),
             metrics: None,
+            metrics_history: VecDeque::new(),
+            selected_segment: None,
+            session_started_at: None,
+            dropped_frames_total: None,
+            needs_snapshot: false,
+            layout_hit: None,
             warnings: WarningLog::default(),
             gap_count: 0,
             viewport: ViewportState {
@@ -201,6 +262,7 @@ impl AppState {
             now: 0.0,
             dirty: true,
             quit_requested: false,
+            speakers_enabled: false,
         }
     }
 
@@ -224,22 +286,26 @@ impl AppState {
                 self.session_id = Some(session_id);
                 self.config = config;
                 self.session_start_wall = wall;
+                self.session_started_at = Some(self.now);
+                self.dropped_frames_total = None;
+                self.needs_snapshot = true;
                 self.phase = SessionPhase::Starting;
                 self.dirty = true;
             }
             UiEvent::SessionEvent(env) => self.apply_session_event(env),
             UiEvent::Telemetry(t) => self.apply_audio(&t),
             UiEvent::Metrics(m) => {
-                self.metrics = Some(m);
-                self.dirty = true;
+                self.apply_metrics(&m);
             }
             UiEvent::TelemetrySlot(slot) => {
                 if let Some(a) = slot.audio {
                     self.apply_audio(&a);
                 }
                 if let Some(m) = slot.metrics {
-                    self.metrics = Some(m);
-                    self.dirty = true;
+                    self.apply_metrics(&m);
+                }
+                if let Some(s) = slot.spectrum {
+                    self.apply_spectrum(&s);
                 }
             }
             UiEvent::Sources(list) => {
@@ -257,7 +323,11 @@ impl AppState {
                 }
                 self.dirty = true;
             }
-            UiEvent::Snapshot(snap) => self.apply_snapshot(snap),
+            UiEvent::Snapshot(snap) => {
+                self.dropped_frames_total = snap.dropped_frames_total;
+                self.apply_snapshot(snap);
+            }
+            UiEvent::Mouse(action) => self.apply_mouse(action),
             UiEvent::Export(res) => {
                 self.export_result = Some(res);
                 self.modal = Some(ModalKind::ExportResult);
@@ -402,6 +472,109 @@ impl AppState {
         let meter = self.audio.entry(key).or_default();
         meter.push_sample(self.now, t.at_ns, t.rms_dbfs, t.peak_dbfs);
         self.dirty = true;
+    }
+
+    fn apply_metrics(&mut self, m: &TelemetryMetrics) {
+        self.metrics = Some(m.clone());
+        self.metrics_history.push_back(m.clone());
+        while self.metrics_history.len() > MAX_METRICS_HISTORY {
+            self.metrics_history.pop_front();
+        }
+        self.dirty = true;
+    }
+
+    fn apply_spectrum(&mut self, s: &SpectrumTelemetry) {
+        let key = s.source.as_str().to_string();
+        let entry = self.spectrum.entry(key).or_default();
+        if s.at_ns >= entry.at_ns {
+            entry.bins = s
+                .bins
+                .iter()
+                .take(SPECTRUM_MAX_BINS)
+                .map(|v| v.clamp(0.0, 1.0))
+                .collect();
+            entry.at_ns = s.at_ns;
+            entry.last_now = Some(self.now);
+        }
+        self.dirty = true;
+    }
+
+    fn apply_mouse(&mut self, action: MouseAction) {
+        match action {
+            MouseAction::ScrollUp => {
+                self.viewport.follow = false;
+                self.viewport.scroll_back = self.viewport.scroll_back.saturating_add(3);
+            }
+            MouseAction::ScrollDown => {
+                self.viewport.scroll_back = self.viewport.scroll_back.saturating_sub(3);
+                if self.viewport.scroll_back == 0 {
+                    self.viewport.follow = true;
+                }
+            }
+            MouseAction::Click(x, y) => {
+                if let Some(hit) = self.layout_hit.clone() {
+                    let inside = x >= hit.area.x
+                        && x < hit.area.x.saturating_add(hit.area.width)
+                        && y >= hit.area.y
+                        && y < hit.area.y.saturating_add(hit.area.height);
+                    if inside {
+                        let row = (y - hit.area.y) as usize;
+                        let seg = hit.line_to_seg.get(row).cloned().flatten();
+                        match (&seg, &self.selected_segment) {
+                            (Some(id), Some(sel)) if id == sel => self.selected_segment = None,
+                            (Some(id), _) => self.selected_segment = Some(id.clone()),
+                            (None, _) => self.selected_segment = None,
+                        }
+                    } else {
+                        self.selected_segment = None;
+                    }
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Speaker summary from final transcript intervals; diarization-off runs
+    /// come back empty apart from the unknown bucket.
+    pub fn speaker_stats(&self) -> Vec<SpeakerStat> {
+        let mut order: Vec<String> = Vec::new();
+        let mut by_key: HashMap<String, SpeakerStat> = HashMap::new();
+        for (_, seg) in self.transcript.segments() {
+            if !seg.text_final {
+                continue;
+            }
+            let Some(label) = seg.speaker_display() else {
+                continue;
+            };
+            let key = match seg.speaker.kind {
+                crate::rpc::dto::SpeakerKind::Overlap => "__overlap".to_string(),
+                _ => seg
+                    .speaker
+                    .speaker_ids
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| label.clone()),
+            };
+            let color = seg.speaker_color(&self.theme);
+            let dur = (seg.time.end_ns - seg.time.start_ns).max(0) / 1_000_000_000;
+            let entry = by_key.entry(key.clone()).or_insert_with(|| {
+                order.push(key.clone());
+                SpeakerStat {
+                    label,
+                    color,
+                    talk_secs: 0,
+                    last_end_ns: 0,
+                    segments: 0,
+                }
+            });
+            entry.talk_secs += dur as u64;
+            entry.last_end_ns = entry.last_end_ns.max(seg.time.end_ns);
+            entry.segments += 1;
+        }
+        order
+            .into_iter()
+            .map(|k| by_key.remove(&k).unwrap())
+            .collect()
     }
 
     fn advance_meters(&mut self, now: f64) {

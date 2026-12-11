@@ -22,8 +22,14 @@ struct MockArgs {
 }
 
 fn parse_args() -> MockArgs {
-    let mut seed = 1u64;
-    let mut speed = 1.0f64;
+    let mut seed = std::env::var("TS_MOCK_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1u64);
+    let mut speed = std::env::var("TS_MOCK_SPEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0f64);
     let mut repeat = std::env::var("TS_MOCK_REPEAT")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -263,7 +269,7 @@ fn main() -> std::process::ExitCode {
                                 "diarization": true,
                                 "microphone": true,
                                 "audioLevels": true,
-                                "spectrum": false
+                                "spectrum": true
                             }
                         }),
                     ),
@@ -604,6 +610,18 @@ fn emit_telemetry(
             }),
         );
         let _ = emit(out, &frame);
+        let spectrum = spectrum_bins(t);
+        let frame = notification(
+            "telemetry.spectrum",
+            json!({
+                "sessionId": SESSION_ID,
+                "streamId": STREAM_ID,
+                "source": "remote",
+                "atNs": at_ns,
+                "bins": spectrum
+            }),
+        );
+        let _ = emit(out, &frame);
     }
     let metrics_due = args.speed == 0.0 || now_ms.saturating_sub(*last_metrics_ms) >= 1000;
     if metrics_due {
@@ -622,4 +640,19 @@ fn emit_telemetry(
         );
         let _ = emit(out, &frame);
     }
+}
+
+/// Synthetic 64-bin spectrum: a moving speech-like bump plus harmonic
+/// ripples, normalized to 0..1.
+fn spectrum_bins(t: f64) -> Vec<f64> {
+    let center = 8.0 + 6.0 * (t * 0.9).sin();
+    let width = 5.0 + 2.0 * (t * 1.7).cos().abs();
+    (0..64)
+        .map(|i| {
+            let x = i as f64;
+            let bump = (-(x - center).powi(2) / (2.0 * width * width)).exp();
+            let ripple = 0.08 * (x * 0.9 + t * 6.0).sin().abs();
+            (bump + ripple).clamp(0.0, 1.0)
+        })
+        .collect()
 }

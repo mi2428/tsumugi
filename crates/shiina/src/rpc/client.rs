@@ -2,7 +2,9 @@
 //! pending (32), timeouts per call, reader/writer/stderr tasks, telemetry as a
 //! latest-value watch slot.
 
-use crate::rpc::dto::{Incoming, RpcError, SessionEventEnvelope, TelemetryAudio, TelemetryMetrics};
+use crate::rpc::dto::{
+    Incoming, RpcError, SessionEventEnvelope, SpectrumTelemetry, TelemetryAudio, TelemetryMetrics,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,6 +48,7 @@ type PendingResult = Result<Value, ClientError>;
 pub struct TelemetrySlot {
     pub audio: Option<TelemetryAudio>,
     pub metrics: Option<TelemetryMetrics>,
+    pub spectrum: Option<SpectrumTelemetry>,
 }
 
 #[derive(Debug, Clone)]
@@ -233,6 +236,13 @@ fn dispatch_notification(inner: &Arc<ClientInner>, method: &str, params: Value) 
                 inner
                     .telemetry_tx
                     .send_modify(|slot| slot.metrics = Some(m));
+            }
+        }
+        "telemetry.spectrum" => {
+            if let Ok(s) = serde_json::from_value::<SpectrumTelemetry>(params) {
+                inner
+                    .telemetry_tx
+                    .send_modify(|slot| slot.spectrum = Some(s));
             }
         }
         "operation.event" => {

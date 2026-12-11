@@ -18,7 +18,12 @@ impl TuiGuard {
     pub fn new() -> io::Result<Self> {
         enable_raw_mode()?;
         let init_result = (|| -> io::Result<TuiTerminal> {
-            execute!(io::stdout(), EnterAlternateScreen, crossterm::cursor::Hide)?;
+            execute!(
+                io::stdout(),
+                EnterAlternateScreen,
+                crossterm::cursor::Hide,
+                crossterm::event::EnableMouseCapture
+            )?;
             Terminal::new(CrosstermBackend::new(io::stdout()))
         })();
         match init_result {
@@ -42,7 +47,12 @@ impl Drop for TuiGuard {
 
 pub fn restore_terminal() {
     let _ = disable_raw_mode();
-    let _ = execute!(io::stdout(), crossterm::cursor::Show, LeaveAlternateScreen);
+    let _ = execute!(
+        io::stdout(),
+        crossterm::event::DisableMouseCapture,
+        crossterm::cursor::Show,
+        LeaveAlternateScreen
+    );
 }
 
 pub fn install_panic_hook() {
