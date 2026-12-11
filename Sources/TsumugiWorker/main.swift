@@ -10,6 +10,28 @@ import TsumugiCore
 import TsumugiNative
 import TsumugiRPC
 
+let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments.contains("--help") || arguments.contains("-h") {
+    print(
+        """
+        tsumugi-worker - stdio JSON-RPC worker for tsumugi
+        USAGE: tsumugi-worker
+        Reads JSON-RPC frames on stdin and writes them on stdout. No options.
+          --help     Show this help
+          --version  Show the worker version
+        """)
+    exit(0)
+}
+if arguments.contains("--version") {
+    print("tsumugi-worker \(TsumugiRPC.workerVersion)")
+    exit(0)
+}
+if !arguments.isEmpty {
+    diag("unknown option(s): \(arguments.joined(separator: " "))")
+    diag("usage: tsumugi-worker [--help] [--version]")
+    exit(2)
+}
+
 func diag(_ message: String) {
     FileHandle.standardError.write(Data("[tsumugi-worker] \(message)\n".utf8))
 }
