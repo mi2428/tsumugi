@@ -132,7 +132,7 @@ final class StreamWorker: @unchecked Sendable {
         }
 
         await reportOverflowGaps(header: header, sessionTimeNs: sessionTimeNs)
-        await emitLevelIfNeeded(samples: samples, sessionTimeNs: sessionTimeNs)
+        await emitLevelIfNeeded(samples: samples, sessionTimeNs: sessionTimeNs, streamID: pipeline.streamID)
 
         let chunk = AudioChunk(
             source: pipeline.source, streamID: pipeline.streamID, epoch: Int(header.epoch),
@@ -214,15 +214,28 @@ final class StreamWorker: @unchecked Sendable {
     }
 
     private func emitLevelIfNeeded(
-        samples: UnsafeBufferPointer<Float>, sessionTimeNs: Int64
+        samples: UnsafeBufferPointer<Float>, sessionTimeNs: Int64, streamID: UUID
     ) async {
+        // Per-chunk volatile level (natural chunk cadence ≈ 20-50 Hz):
+        // RMS + peak in one pass, plus the throttled metrics event.
+        var sumSquares: Double = 0
+        var peakLinear: Float = 0
+        for sample in samples {
+            sumSquares += Double(sample) * Double(sample)
+            let magnitude = abs(sample)
+            if magnitude > peakLinear { peakLinear = magnitude }
+        }
+        let rms = (sumSquares / Double(max(1, samples.count))).squareRoot()
+        let rmsDb = rms > 0 ? 20 * log10(rms) : nil
+        let peakDb = peakLinear > 0 ? 20 * log10(Double(peakLinear)) : nil
+        await session.reportAudioLevel(
+            AudioLevelReading(
+                source: pipeline.source, streamID: pipeline.streamID, rmsDbfs: rmsDb,
+                peakDbfs: peakDb, atNs: sessionTimeNs))
         let last = state.withLock { $0.lastLevelEmitNs }
         guard sessionTimeNs - last >= 500_000_000 else { return }
         state.withLock { $0.lastLevelEmitNs = sessionTimeNs }
-        var sumSquares: Double = 0
-        for sample in samples { sumSquares += Double(sample) * Double(sample) }
-        let rms = (sumSquares / Double(max(1, samples.count))).squareRoot()
-        let db = rms > 0 ? 20 * log10(rms) : -120
+        let db = rmsDb ?? -120
         await session.reportMetrics(
             MetricsPayload(
                 queueDepth: nil, queueHighWater: nil, inputLevelDb: db, asrLagNs: nil,

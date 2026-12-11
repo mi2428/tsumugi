@@ -288,3 +288,28 @@ public protocol TranscriptJournal: Sendable {
 public protocol SessionClock: Sendable {
     func monotonicNs() -> Int64
 }
+
+/// Volatile audio-level reading for one capture stream. Produced by the
+/// capture worker per chunk (~20-50 Hz, natural chunk cadence); consumed as
+/// latest-value telemetry by RPC clients. Not a durable event; never
+/// journaled, never part of the snapshot.
+public struct AudioLevelReading: Codable, Sendable, Equatable {
+    public var source: AudioSourceKind
+    public var streamID: UUID
+    /// dBFS; nil marks pure digital silence (distinct from a missing value).
+    public var rmsDbfs: Double?
+    public var peakDbfs: Double?
+    /// Session-relative time of the measured chunk (last frame's timestamp).
+    public var atNs: Int64
+
+    public init(
+        source: AudioSourceKind, streamID: UUID, rmsDbfs: Double?, peakDbfs: Double?,
+        atNs: Int64
+    ) {
+        self.source = source
+        self.streamID = streamID
+        self.rmsDbfs = rmsDbfs
+        self.peakDbfs = peakDbfs
+        self.atNs = atNs
+    }
+}

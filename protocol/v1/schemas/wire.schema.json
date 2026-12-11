@@ -1,0 +1,398 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tsumugi.local/protocol/v1/wire.schema.json",
+  "title": "tsumugi worker wire protocol v1",
+  "description": "JSON-RPC 2.0 over stdio, one JSON object per line, LF-terminated, UTF-8, max 4 MiB per frame excluding LF. Field names camelCase. UUIDs are strings. Times: RFC3339 UTC strings for wall clock, Int64 nanoseconds (JSON integers) for session-relative time. Additional properties are allowed (forward-compatible) unless stated.",
+  "$defs": {
+    "jsonrpc": { "const": "2.0" },
+    "requestId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "sessionID": { "type": "string", "format": "uuid" },
+    "locale": { "type": "string", "examples": ["ja-JP", "en-US"] },
+    "dbfs": { "type": ["number", "null"], "minimum": -120, "maximum": 0, "description": "dBFS; JSON NaN/Infinity are forbidden on the wire; -inf silence is null." },
+    "timeSpan": {
+      "type": "object",
+      "required": ["startNs", "endNs"],
+      "properties": { "startNs": { "type": "integer" }, "endNs": { "type": "integer" } }
+    },
+    "audioSourceKind": { "enum": ["remote", "microphone", "file"] },
+    "speakerKind": { "enum": ["self", "remote", "identified", "unknown", "overlap"] },
+    "speakerAttribution": {
+      "type": "object",
+      "required": ["kind", "speakerIDs"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/speakerKind" },
+        "speakerIDs": { "type": "array", "items": { "type": "string" } },
+        "confidence": { "type": ["number", "null"] },
+        "displayName": { "type": ["string", "null"] }
+      }
+    },
+    "timedToken": {
+      "type": "object",
+      "required": ["text", "time"],
+      "properties": {
+        "text": { "type": "string" },
+        "time": { "$ref": "#/$defs/timeSpan" },
+        "confidence": { "type": ["number", "null"] }
+      }
+    },
+    "transcriptSegment": {
+      "type": "object",
+      "required": ["id", "revision", "sessionID", "source", "streamID", "streamEpoch", "time", "locale", "text", "speaker", "textFinal", "speakerFinal"],
+      "properties": {
+        "id": { "$ref": "#/$defs/sessionID" },
+        "revision": { "type": "integer", "minimum": 0 },
+        "sessionID": { "$ref": "#/$defs/sessionID" },
+        "source": { "$ref": "#/$defs/audioSourceKind" },
+        "streamID": { "$ref": "#/$defs/sessionID" },
+        "streamEpoch": { "type": "integer" },
+        "time": { "$ref": "#/$defs/timeSpan" },
+        "locale": { "type": "string" },
+        "text": { "type": "string" },
+        "words": { "type": ["array", "null"], "items": { "$ref": "#/$defs/timedToken" } },
+        "speaker": { "$ref": "#/$defs/speakerAttribution" },
+        "textFinal": { "type": "boolean" },
+        "speakerFinal": { "type": "boolean" }
+      }
+    },
+    "captureSelection": {
+      "oneOf": [
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "bundleID" }, "bundleID": { "type": "string", "minLength": 1 } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "processIDs" }, "processIDs": { "type": "array", "items": { "type": "integer" }, "minItems": 1 } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "systemWide" } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "inputDevice" }, "uid": { "type": "string", "minLength": 1 } }, "additionalProperties": false },
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "file" }, "path": { "type": "string", "minLength": 1 }, "pace": { "enum": ["realtime", "asFastAsPossible"] } }, "additionalProperties": false }
+      ]
+    },
+    "sessionConfig": {
+      "type": "object",
+      "required": ["localeIdentifier", "remote", "diarization", "storage"],
+      "properties": {
+        "localeIdentifier": { "$ref": "#/$defs/locale" },
+        "remote": { "$ref": "#/$defs/captureSelection" },
+        "microphoneDeviceUID": { "type": ["string", "null"] },
+        "diarization": { "enum": ["off", "streaming"] },
+        "requireDiarization": { "type": "boolean", "default": false },
+        "storage": {
+          "type": "object",
+          "required": ["enabled"],
+          "properties": { "enabled": { "type": "boolean" } },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "audioSourceInfo": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "enum": ["outputProcess", "inputDevice", "file"] },
+        "pid": { "type": ["integer", "null"] },
+        "bundleID": { "type": ["string", "null"] },
+        "displayName": { "type": ["string", "null"] },
+        "deviceUID": { "type": ["string", "null"] }
+      }
+    },
+    "permissionStatus": { "enum": ["ready", "missing", "denied", "restricted", "unknown", "unsupported"] },
+    "assetStatus": { "enum": ["ready", "missing", "installing", "failed", "unsupported"] },
+    "progress": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "errorCode": {
+      "enum": [
+        "incompatibleProtocol", "invalidState", "permissionRequired", "assetRequired",
+        "sourceUnavailable", "unsupportedCapability", "storageFailure", "backpressure", "cancelled",
+        "internal", "invalidParams", "unknown"
+      ]
+    },
+    "errorData": {
+      "type": "object",
+      "required": ["code", "recoverable"],
+      "properties": {
+        "code": { "$ref": "#/$defs/errorCode" },
+        "recoverable": { "type": "boolean" },
+        "userAction": { "type": ["string", "null"] },
+        "details": { "type": ["object", "null"], "description": "diagnostics only; never contains transcript text, audio, or voiceprint data" }
+      }
+    },
+    "rpcError": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "integer", "description": "-32700,-32600,-32601,-32602,-32603 or -32001..-32009" },
+        "message": { "type": "string" },
+        "data": { "$ref": "#/$defs/errorData" }
+      }
+    },
+    "request": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "method"],
+      "properties": {
+        "jsonrpc": { "$ref": "#/$defs/jsonrpc" },
+        "id": { "$ref": "#/$defs/requestId" },
+        "method": { "type": "string" },
+        "params": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "response": {
+      "type": "object",
+      "required": ["jsonrpc", "id"],
+      "properties": {
+        "jsonrpc": { "$ref": "#/$defs/jsonrpc" },
+        "id": { "$ref": "#/$defs/requestId" },
+        "result": { "type": "object" },
+        "error": { "$ref": "#/$defs/rpcError" }
+      },
+      "additionalProperties": false,
+      "description": "result and error are exclusive; exactly one MUST be present."
+    },
+    "notification": {
+      "type": "object",
+      "required": ["jsonrpc", "method"],
+      "properties": {
+        "jsonrpc": { "$ref": "#/$defs/jsonrpc" },
+        "method": { "enum": ["session.event", "operation.event", "telemetry.audio", "telemetry.metrics"] },
+        "params": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "initializeParams": {
+      "type": "object",
+      "required": ["protocolVersion", "client"],
+      "properties": {
+        "protocolVersion": { "const": 1 },
+        "client": {
+          "type": "object",
+          "required": ["name"],
+          "properties": {
+            "name": { "type": "string" },
+            "version": { "type": ["string", "null"] }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "initializeResult": {
+      "type": "object",
+      "required": ["protocolVersion", "workerVersion", "coreSchemaVersion", "capabilities", "mock"],
+      "properties": {
+        "protocolVersion": { "const": 1 },
+        "workerVersion": { "type": "string" },
+        "coreSchemaVersion": { "const": 1 },
+        "mock": { "type": "boolean" },
+        "capabilities": {
+          "type": "object",
+          "required": ["locales", "diarization", "microphone", "audioLevels", "spectrum"],
+          "properties": {
+            "locales": { "type": "array", "items": { "$ref": "#/$defs/locale" } },
+            "diarization": { "type": "boolean" },
+            "microphone": { "type": "boolean" },
+            "audioLevels": { "type": "boolean" },
+            "spectrum": { "type": "boolean" }
+          },
+          "additionalProperties": true,
+          "description": "unknown capabilities are treated as false by clients"
+        }
+      },
+      "additionalProperties": false
+    },
+    "preflightResult": {
+      "type": "object",
+      "required": ["canStart", "blockers"],
+      "properties": {
+        "canStart": { "type": "boolean" },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "status", "message"],
+            "properties": {
+              "kind": { "enum": ["systemAudioPermission", "microphonePermission", "speechAssets", "diarizationAssets", "locale", "source"] },
+              "status": { "$ref": "#/$defs/permissionStatus" },
+              "message": { "type": "string" },
+              "userAction": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "assetStates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["assetId", "status"],
+            "properties": {
+              "assetId": { "type": "string" },
+              "status": { "$ref": "#/$defs/assetStatus" },
+              "progress": { "$ref": "#/$defs/progress" }
+            }
+          }
+        },
+        "permissionStates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "status"],
+            "properties": {
+              "kind": { "enum": ["systemAudio", "microphone", "speechRecognition"] },
+              "status": { "$ref": "#/$defs/permissionStatus" },
+              "description": "statuses unverified until an actual attempt; unknown is honest"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "assetsStatusResult": {
+      "type": "object",
+      "required": ["assets"],
+      "properties": {
+        "assets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["assetId", "status"],
+            "properties": {
+              "assetId": { "type": "string", "examples": ["speech:ja-JP", "diarization:ls-eend-dihard3"] },
+              "status": { "$ref": "#/$defs/assetStatus" },
+              "progress": { "$ref": "#/$defs/progress" },
+              "detail": { "type": ["string", "null"] }
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "operationEvent": {
+      "type": "object",
+      "required": ["operationId", "state"],
+      "properties": {
+        "operationId": { "type": "string" },
+        "kind": { "enum": ["assetInstall"] },
+        "state": { "enum": ["running", "completed", "failed", "cancelled"] },
+        "progress": { "$ref": "#/$defs/progress" },
+        "error": { "$ref": "#/$defs/errorData" }
+      },
+      "additionalProperties": false
+    },
+    "sessionStartResult": {
+      "type": "object",
+      "required": ["sessionId", "accepted"],
+      "properties": {
+        "sessionId": { "$ref": "#/$defs/sessionID" },
+        "accepted": { "const": true }
+      },
+      "additionalProperties": false
+    },
+    "snapshotSegmentSet": {
+      "type": "object",
+      "required": ["sessionId", "generation", "state", "segments", "deliveryBaseline"],
+      "properties": {
+        "sessionId": { "$ref": "#/$defs/sessionID" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "state": { "enum": ["preparing", "running", "stopping", "finished", "failed"] },
+        "configuration": { "$ref": "#/$defs/sessionConfig" },
+        "sources": { "type": "array", "items": { "$ref": "#/$defs/audioSourceInfo" } },
+        "micActive": { "type": "boolean" },
+        "diarizationActive": { "type": "boolean" },
+        "diarizationDegraded": { "type": "boolean" },
+        "gapCount": { "type": "integer" },
+        "droppedFramesTotal": { "type": "integer" },
+        "lastSequence": { "type": "integer" },
+        "startedAt": { "type": ["string", "null"] },
+        "incomplete": { "type": "boolean" },
+        "deliveryBaseline": { "const": 0 },
+        "segments": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/transcriptSegment" },
+          "description": "live retained tail, newest-first selection then time order; max 1000 segments or 4 MiB"
+        },
+        "truncated": { "type": "boolean" },
+        "truncatedBeforeNs": { "type": ["integer", "null"] },
+        "warnings": { "type": "array", "items": { "type": "object" } },
+        "storage": {
+          "type": "object",
+          "required": ["enabled"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "directory": { "type": ["string", "null"] }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "sessionExportResult": {
+      "type": "object",
+      "required": ["sessionId", "format", "incomplete"],
+      "properties": {
+        "sessionId": { "$ref": "#/$defs/sessionID" },
+        "format": { "enum": ["md", "srt", "jsonl"] },
+        "path": { "type": ["string", "null"] },
+        "incomplete": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "sessionEventEnvelope": {
+      "type": "object",
+      "required": ["generation", "deliverySequence", "event"],
+      "properties": {
+        "generation": { "type": "integer", "minimum": 1 },
+        "deliverySequence": { "type": "integer", "minimum": 1 },
+        "event": {
+          "type": "object",
+          "required": ["schemaVersion", "sessionID", "sequence", "type", "emittedAt", "payload"],
+          "properties": {
+            "schemaVersion": { "const": 1 },
+            "sessionID": { "$ref": "#/$defs/sessionID" },
+            "sequence": { "type": "integer", "minimum": 1 },
+            "type": { "enum": ["session.started", "state.changed", "segment.upsert", "segment.remove", "audio.gap", "source.changed", "warning", "error", "metrics", "session.ended"] },
+            "emittedAt": { "type": "string", "format": "date-time" },
+            "payload": { "$ref": "#/$defs/eventPayload" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "eventPayload": {
+      "description": "Flat payload discriminated by the envelope event.type. Fields mirror Core SPEC.md v0.4 section 9 losslessly.",
+      "oneOf": [
+        { "type": "object", "required": ["actualSources", "startWallTime"], "properties": { "actualSources": { "type": "array", "items": { "$ref": "#/$defs/audioSourceInfo" } }, "startWallTime": { "type": "string" }, "configuration": { "$ref": "#/$defs/sessionConfig" } }, "additionalProperties": true },
+        { "type": "object", "required": ["state"], "properties": { "state": { "enum": ["preparing", "running", "stopping", "finished", "failed"] }, "reason": { "type": ["string", "null"], "enum": ["prepareRequested", "startRequested", "stopRequested", "fatal", "finished", null] } }, "additionalProperties": true },
+        { "$ref": "#/$defs/transcriptSegment", "description": "segment.upsert" },
+        { "type": "object", "required": ["id", "revision", "source"], "properties": { "id": { "$ref": "#/$defs/sessionID" }, "revision": { "type": "integer" }, "source": { "$ref": "#/$defs/audioSourceKind" } }, "additionalProperties": false, "description": "segment.remove" },
+        { "type": "object", "required": ["source", "streamID", "epoch", "range", "reason", "droppedFrames"], "properties": { "source": { "$ref": "#/$defs/audioSourceKind" }, "streamID": { "$ref": "#/$defs/sessionID" }, "epoch": { "type": "integer" }, "range": { "$ref": "#/$defs/timeSpan" }, "reason": { "type": "string" }, "droppedFrames": { "type": "integer" } }, "additionalProperties": false, "description": "audio.gap" },
+        { "type": "object", "required": ["source", "streamID", "action"], "properties": { "source": { "$ref": "#/$defs/audioSourceKind" }, "streamID": { "$ref": "#/$defs/sessionID" }, "action": { "enum": ["attached", "detached", "reconnected", "formatChanged"] }, "newEpoch": { "type": ["integer", "null"] }, "format": { "type": ["object", "null"], "properties": { "sampleRate": { "type": "number" }, "channelCount": { "type": "integer" } } }, "detail": { "type": ["string", "null"] } }, "additionalProperties": false, "description": "source.changed" },
+        { "type": "object", "required": ["code", "message", "recoverable"], "properties": { "code": { "type": "string" }, "message": { "type": "string" }, "source": { "type": ["string", "null"], "$comment": "audioSourceKind or null" }, "recoverable": { "type": "boolean" } }, "additionalProperties": false, "description": "warning" },
+        { "type": "object", "required": ["code", "message", "fatal"], "properties": { "code": { "type": "string" }, "message": { "type": "string" }, "fatal": { "type": "boolean" }, "source": { "type": ["string", "null"] }, "underlying": { "type": ["string", "null"] } }, "additionalProperties": false, "description": "error" },
+        { "type": "object", "properties": { "queueDepth": { "type": ["integer", "null"] }, "queueHighWater": { "type": ["integer", "null"] }, "inputLevelDb": { "type": ["number", "null"] }, "asrLagNs": { "type": ["integer", "null"] }, "diarizationBacklogNs": { "type": ["integer", "null"] }, "droppedFramesTotal": { "type": "integer" } }, "additionalProperties": false, "description": "metrics" },
+        { "type": "object", "required": ["reason", "durationNs", "finalSegmentCount", "gapCount", "incomplete"], "properties": { "reason": { "enum": ["consumerStop", "signal", "fileEof", "targetGone", "fatal"] }, "durationNs": { "type": "integer" }, "finalSegmentCount": { "type": "integer" }, "gapCount": { "type": "integer" }, "incomplete": { "type": "boolean" }, "detail": { "type": ["string", "null"] } }, "additionalProperties": false, "description": "session.ended" }
+      ]
+    },
+    "telemetryAudio": {
+      "type": "object",
+      "required": ["sessionId", "streamId", "source", "atNs"],
+      "properties": {
+        "sessionId": { "$ref": "#/$defs/sessionID" },
+        "streamId": { "$ref": "#/$defs/sessionID" },
+        "source": { "$ref": "#/$defs/audioSourceKind" },
+        "atNs": { "type": "integer" },
+        "rmsDbfs": { "$ref": "#/$defs/dbfs" },
+        "peakDbfs": { "$ref": "#/$defs/dbfs" }
+      },
+      "additionalProperties": false
+    },
+    "telemetryMetrics": {
+      "type": "object",
+      "required": ["sessionId"],
+      "properties": {
+        "sessionId": { "$ref": "#/$defs/sessionID" },
+        "cpuPercent": { "type": ["number", "null"] },
+        "rssBytes": { "type": ["integer", "null"] },
+        "asrLagMs": { "type": ["number", "null"] },
+        "gapCount": { "type": ["integer", "null"] },
+        "diarizationState": { "type": ["string", "null"], "enum": ["off", "active", "degraded", null] },
+        "queueHighWater": { "type": ["integer", "null"] }
+      },
+      "additionalProperties": false,
+      "description": "values the worker actually measured only; unmeasured fields are null. CPU/RSS refer to the worker process unless stated."
+    }
+  }
+}

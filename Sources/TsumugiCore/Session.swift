@@ -37,6 +37,7 @@ public actor Session {
     var diarizationActive = false
     var actualSources: [AudioSourceInfo] = []
     private var ended = false
+    private var latestAudioLevels: [UUID: AudioLevelReading] = [:]
     var committedIntervals: [SpeakerInterval] = []
     var committedWatermarkNs: Int64 = 0
 
@@ -258,6 +259,18 @@ public actor Session {
                 WarningPayload(
                     code: TsumugiWarningCode.sourceLost, message: "worker error: \(error)",
                     source: source, recoverable: true)))
+    }
+
+    /// Volatile latest-value audio level for the stream (per-chunk cadence,
+    /// ~20-50 Hz). Never journaled; read by RPC clients through the session.
+    func reportAudioLevel(_ reading: AudioLevelReading) async {
+        latestAudioLevels[reading.streamID] = reading
+    }
+
+    /// Latest volatile audio level per active stream. Telemetry only; not
+    /// journaled and not part of the snapshot.
+    public func currentAudioLevels() -> [AudioLevelReading] {
+        Array(latestAudioLevels.values).sorted { $0.atNs < $1.atNs }
     }
 
     func diarizationFailed(source: AudioSourceKind, reason: String) async {
