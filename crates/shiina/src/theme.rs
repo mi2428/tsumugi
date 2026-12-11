@@ -57,6 +57,8 @@ pub struct Theme {
     pub clipping: Color,
     pub peak_hold: Color,
     pub stale: Color,
+    /// Level chart area fill under the RMS line (dim surface on both themes).
+    pub level_fill: Color,
 
     pub header_fg: Color,
     pub header_bg: Color,
@@ -114,6 +116,7 @@ impl Theme {
             clipping: rgb(0xf38ba8),
             peak_hold: rgb(0xf5e0dc),
             stale: rgb(0x6c7086),
+            level_fill: rgb(0x3a3e54),
             header_fg: rgb(0x11111b),
             header_bg: rgb(0xb4befe),
             header_sim_fg: rgb(0x11111b),
@@ -158,6 +161,7 @@ impl Theme {
             clipping: rgb(0xd20f39),
             peak_hold: rgb(0xdc8a78),
             stale: rgb(0x9ca0b0),
+            level_fill: rgb(0xcdd2dc),
             header_fg: rgb(0xdce0e8),
             header_bg: rgb(0x7287fd),
             header_sim_fg: rgb(0xdce0e8),

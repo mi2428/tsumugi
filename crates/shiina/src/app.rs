@@ -126,6 +126,12 @@ pub enum MouseAction {
 
 /// Geometry of the transcript viewport, refreshed every draw; lets mouse
 /// clicks map a terminal row back to the rendered segment.
+/// Wrap-cache bound: retained transcripts hold <= 1000 segments (plus
+/// partial-revision churn); entries for evicted/old-revision segments are
+/// dead weight, so the cache is wholesale-cleared past this cap and
+/// repopulated lazily from the retained set.
+const WRAP_CACHE_CAP: usize = 4096;
+
 #[derive(Debug, Clone)]
 pub struct TranscriptHit {
     pub area: Rect,
@@ -165,6 +171,7 @@ pub struct AppState {
     pub metrics: Option<TelemetryMetrics>,
     pub metrics_history: VecDeque<TelemetryMetrics>,
     pub selected_segment: Option<String>,
+    pub transcript_filter: Option<crate::rpc::dto::AudioSourceKind>,
     pub session_started_at: Option<f64>,
     pub dropped_frames_total: Option<i64>,
     pub needs_snapshot: bool,
@@ -240,6 +247,7 @@ impl AppState {
             metrics: None,
             metrics_history: VecDeque::new(),
             selected_segment: None,
+            transcript_filter: None,
             session_started_at: None,
             dropped_frames_total: None,
             needs_snapshot: false,
@@ -264,6 +272,19 @@ impl AppState {
             quit_requested: false,
             speakers_enabled: false,
         }
+    }
+
+    /// ALL -> [SYS] -> [MIC] -> ALL; hides non-matching segments in the
+    /// transcript panel. Selection is by segment id so it survives filters.
+    pub fn cycle_transcript_filter(&mut self) {
+        self.transcript_filter = match self.transcript_filter {
+            None => Some(crate::rpc::dto::AudioSourceKind::Remote),
+            Some(crate::rpc::dto::AudioSourceKind::Remote) => {
+                Some(crate::rpc::dto::AudioSourceKind::Microphone)
+            }
+            _ => None,
+        };
+        self.dirty = true;
     }
 
     pub fn reduce(&mut self, ev: UiEvent) {
@@ -597,6 +618,13 @@ impl AppState {
         self.dirty = true;
     }
 
+    pub(crate) fn cache_wrapped(&mut self, key: (String, i64, u16), lines: Vec<String>) {
+        if self.wrap_cache.len() >= WRAP_CACHE_CAP {
+            self.wrap_cache.clear();
+        }
+        self.wrap_cache.insert(key, lines);
+    }
+
     pub fn insert_wrapped(&mut self, seg: &TranscriptSegment) {
         if self.wrap_width == 0 {
             return;
@@ -604,17 +632,17 @@ impl AppState {
         let key = (seg.id.clone(), seg.revision, self.wrap_width);
         if !self.wrap_cache.contains_key(&key) {
             let lines = self.layout_segment(seg);
-            self.wrap_cache.insert(key, lines);
+            self.cache_wrapped(key, lines);
         }
     }
 
     fn layout_segment(&self, seg: &TranscriptSegment) -> Vec<String> {
+        // Body lines only: the label (timestamp + badge + speaker) is rendered
+        // separately by the transcript panel, so a label-prefixed cache entry
+        // would duplicate the speaker name as the first body line.
         let width = self.wrap_width.max(1) as usize;
-        let label = seg.speaker_label();
-        let mut out = vec![label];
         let clean = crate::ui::sanitize_text(&seg.text);
-        out.extend(crate::ui::wrap_text(&clean, width.saturating_sub(2)));
-        out
+        crate::ui::wrap_text(&clean, width)
     }
 
     fn apply_key(&mut self, action: crate::ui::keys::KeyAction) {
@@ -657,6 +685,7 @@ impl AppState {
                 }
                 self.dirty = true;
             }
+            K::TranscriptFilter => self.cycle_transcript_filter(),
             K::ScrollUp => {
                 self.viewport.follow = false;
                 self.viewport.scroll_back = self.viewport.scroll_back.saturating_add(1);

@@ -347,18 +347,17 @@ fn meter_bar_line(theme: &crate::theme::Theme, spec: &MeterBarSpec, width: usize
     ])
 }
 
-fn level_chart(hist: &[(f64, f64)], color: ratatui::style::Color, dark: bool) -> Chart<'_> {
+fn level_chart(
+    hist: &[(f64, f64)],
+    color: ratatui::style::Color,
+    fill: ratatui::style::Color,
+) -> Chart<'_> {
     let len = hist.len().max(2) as f64;
-    let fill_color = if dark {
-        ratatui::style::Color::Rgb(58, 62, 84)
-    } else {
-        ratatui::style::Color::Rgb(205, 210, 220)
-    };
     let fill = Dataset::default()
         .marker(symbols::Marker::HalfBlock)
         .graph_type(GraphType::Area)
         .fill_to_y(0.0)
-        .style(Style::default().fg(fill_color))
+        .style(Style::default().fg(fill))
         .data(hist);
     let line = Dataset::default()
         .marker(symbols::Marker::HalfBlock)
@@ -431,7 +430,7 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
                 })
                 .unwrap_or_else(|| vec![(0.0, 0.0)]);
             f.render_widget(
-                level_chart(&hist, color, theme.name == "mocha"),
+                level_chart(&hist, color, theme.level_fill),
                 Rect {
                     height: chart_h,
                     ..area_at(inner, row)
@@ -544,7 +543,13 @@ fn inner_w(area: Rect) -> u16 {
 
 fn render_transcript_panel(f: &mut Frame, area: Rect, app: &mut AppState) {
     let theme = &app.theme;
-    let block = panel_block("TRANSCRIPT", theme, false);
+    let title = match app.transcript_filter {
+        Some(crate::rpc::dto::AudioSourceKind::Remote) => "TRANSCRIPT [SYS]",
+        Some(crate::rpc::dto::AudioSourceKind::Microphone) => "TRANSCRIPT [MIC]",
+        Some(_) => "TRANSCRIPT [FILE]",
+        None => "TRANSCRIPT",
+    };
+    let block = panel_block(title, theme, false);
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
     if inner.width < 4 || inner.height == 0 {
@@ -557,11 +562,17 @@ fn render_transcript_panel(f: &mut Frame, area: Rect, app: &mut AppState) {
     }
     let mut lines: Vec<Line> = Vec::new();
     let mut line_to_seg: Vec<Option<String>> = Vec::new();
+    let mut pending_wraps: Vec<((String, i64, u16), Vec<String>)> = Vec::new();
     let mut markers_by_time: Vec<_> = app.transcript.markers().to_vec();
     markers_by_time.sort_by_key(|m| m.key.start_ns);
     let mut marker_iter = markers_by_time.iter().peekable();
 
     for (_, seg) in app.transcript.segments() {
+        if let Some(f) = app.transcript_filter {
+            if seg.source != f {
+                continue;
+            }
+        }
         let start_s = seg.time.start_ns / 1_000_000_000;
         let ts = format!(
             "{:02}:{:02}:{:02}",
@@ -585,11 +596,14 @@ fn render_transcript_panel(f: &mut Frame, area: Rect, app: &mut AppState) {
                 break;
             }
         }
-        let wrapped = app
-            .wrap_cache
-            .get(&(seg.id.clone(), seg.revision, width))
-            .cloned()
-            .unwrap_or_else(|| wrap_text(&sanitize_text(&seg.text), width as usize));
+        let wrapped =
+            if let Some(cached) = app.wrap_cache.get(&(seg.id.clone(), seg.revision, width)) {
+                cached.clone()
+            } else {
+                let body = wrap_text(&sanitize_text(&seg.text), width as usize);
+                pending_wraps.push(((seg.id.clone(), seg.revision, width), body.clone()));
+                body
+            };
         for (i, text_line) in wrapped.iter().enumerate() {
             if i == 0 {
                 let line = segment_label_line(seg, &ts, theme, color, selected);
@@ -625,6 +639,9 @@ fn render_transcript_panel(f: &mut Frame, area: Rect, app: &mut AppState) {
                 .add_modifier(Modifier::ITALIC),
         )));
         line_to_seg.push(None);
+    }
+    for (key, body) in pending_wraps {
+        app.cache_wrapped(key, body);
     }
 
     let total = lines.len();
@@ -938,7 +955,7 @@ fn render_hints(f: &mut Frame, area: Rect, app: &AppState) {
         format!("⏸back {}", app.viewport.scroll_back)
     };
     let hints = format!(
-        "s:start x:stop f:follow j/k:scroll c:src a:assets e:export ?:help q:quit | {} | mouse: wheel/click",
+        "s:start x:stop f:follow t:filter j/k:scroll c:src a:assets e:export ?:help q:quit | {} | mouse: wheel/click",
         follow
     );
     f.render_widget(
@@ -991,6 +1008,7 @@ fn render_modal(f: &mut Frame, area: Rect, app: &AppState, kind: ModalKind) {
                     row("j/k", "scroll transcript"),
                     row("PgUp/PgDn", "page, Home/End jump"),
                     row("f/space", "toggle follow tail"),
+                    row("t", "cycle transcript source filter"),
                     row("wheel", "scroll, click selects"),
                     row("e", "export (after session ends)"),
                     row("?", "this help"),

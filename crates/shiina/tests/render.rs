@@ -176,6 +176,124 @@ fn renders_at_100x30() {
 }
 
 #[test]
+fn transcript_source_filter_hides_other_source() {
+    let mut app = app_with_transcript();
+    let mut mic = seg("m", 1, 4_000_000_000, "マイクからの発話です。", true);
+    mic.source = AudioSourceKind::Microphone;
+    mic.speaker.speaker_ids = vec!["S2".to_string()];
+    app.reduce(UiEvent::SessionEvent(envelope_with(mic)));
+
+    // cycle 1: ALL -> SYS; the MIC segment is hidden, the SYS one stays.
+    app.cycle_transcript_filter();
+    app.reduce(UiEvent::Resized {
+        width: 100,
+        height: 30,
+    });
+    app.reduce(UiEvent::Tick(1.0));
+    app.dirty = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let text = buffer_to_string(&terminal);
+    assert!(
+        text.contains("TRANSCRIPT [SYS]"),
+        "filter title missing:\n{text}"
+    );
+    assert!(
+        compact(&text).contains("おはようございます"),
+        "SYS segment should stay:\n{text}"
+    );
+    assert!(
+        !compact(&text).contains("マイクからの発話"),
+        "MIC segment should be hidden under SYS filter:\n{text}"
+    );
+
+    // cycle 2: SYS -> MIC; only the MIC segment is shown.
+    app.cycle_transcript_filter();
+    app.dirty = true;
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let text2 = buffer_to_string(&terminal);
+    assert!(
+        text2.contains("TRANSCRIPT [MIC]"),
+        "MIC filter title missing:\n{text2}"
+    );
+    assert!(
+        compact(&text2).contains("マイクからの発話"),
+        "MIC segment should show under MIC filter:\n{text2}"
+    );
+    assert!(
+        !compact(&text2).contains("おはようございます"),
+        "SYS segment should be hidden under MIC filter:\n{text2}"
+    );
+
+    // cycle 3: MIC -> ALL.
+    app.cycle_transcript_filter();
+    assert!(app.transcript_filter.is_none());
+    app.dirty = true;
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let text3 = buffer_to_string(&terminal);
+    assert!(
+        text3.contains("TRANSCRIPT") && !text3.contains("TRANSCRIPT ["),
+        "unfiltered title expected:\n{text3}"
+    );
+    assert!(compact(&text3).contains("おはようございます"));
+    assert!(compact(&text3).contains("マイクからの発話"));
+}
+
+#[test]
+fn wrap_cache_hit_does_not_duplicate_speaker_label_and_stays_bounded() {
+    let mut app = app_with_transcript();
+    // First render sets wrap_width; later upserts therefore go through the
+    // insert_wrapped cache path (not the render-time fallback).
+    app.reduce(UiEvent::Resized {
+        width: 100,
+        height: 30,
+    });
+    app.reduce(UiEvent::Tick(1.0));
+    app.dirty = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+
+    let mut late = seg("late", 1, 9_000_000_000, "遅れて到着した発話です。", true);
+    late.speaker.speaker_ids = vec!["S3".to_string()];
+    app.reduce(UiEvent::SessionEvent(envelope_with(late)));
+    assert!(
+        app.wrap_cache
+            .contains_key(&("late".to_string(), 1, app.wrap_width)),
+        "upsert must populate the wrap cache"
+    );
+    app.dirty = true;
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let text = buffer_to_string(&terminal);
+    let flat = compact(&text);
+    assert!(
+        flat.contains("遅れて到着した発話"),
+        "cache-hit segment text missing:\n{text}"
+    );
+    assert!(
+        !flat.contains("Speaker03Speaker03"),
+        "speaker label duplicated for cache-hit segment:\n{text}"
+    );
+
+    // Cache is bounded even when far more segments stream through than the
+    // retention window keeps (evicted entries are dead weight).
+    for i in 0..5000u64 {
+        let s = seg(
+            &format!("n{i}"),
+            1,
+            10_000_000_000 + (i as i64) * 1_000_000_000,
+            "text",
+            true,
+        );
+        app.reduce(UiEvent::SessionEvent(envelope_with(s)));
+    }
+    assert!(
+        app.wrap_cache.len() <= 4096,
+        "wrap cache grew past cap: {}",
+        app.wrap_cache.len()
+    );
+}
+
+#[test]
 fn renders_at_80x24() {
     let (_t, text) = draw_at(80, 24);
     assert!(text.contains("SIMULATION"));
