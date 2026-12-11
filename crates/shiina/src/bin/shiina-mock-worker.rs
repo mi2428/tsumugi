@@ -15,11 +15,19 @@ const WORKER_VERSION: &str = "0.1.0";
 struct MockArgs {
     seed: u64,
     speed: f64,
+    /// Extra script rounds after the first (0 = single pass). Round r>0 emits
+    /// fresh segment ids `seg-{round}-{n}` with time offsets, so retention in
+    /// the consumer is stressed over a long session.
+    repeat: u64,
 }
 
 fn parse_args() -> MockArgs {
     let mut seed = 1u64;
     let mut speed = 1.0f64;
+    let mut repeat = std::env::var("TS_MOCK_REPEAT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0u64);
     let argv: Vec<String> = std::env::args().collect();
     let mut i = 0;
     while i < argv.len() {
@@ -36,15 +44,25 @@ fn parse_args() -> MockArgs {
                     speed = v.parse().unwrap_or(1.0);
                 }
             }
+            "--repeat" => {
+                i += 1;
+                if let Some(v) = argv.get(i) {
+                    repeat = v.parse().unwrap_or(0);
+                }
+            }
             "--help" | "-h" => {
-                print!("tsumugi-mock-worker [--seed N] [--speed F]");
+                print!("shiina-mock-worker [--seed N] [--speed F] [--repeat N]");
                 std::process::exit(0);
             }
             _ => {}
         }
         i += 1;
     }
-    MockArgs { seed, speed }
+    MockArgs {
+        seed,
+        speed,
+        repeat,
+    }
 }
 
 fn emit(out: &mut impl Write, frame: &Value) -> std::io::Result<()> {
@@ -214,7 +232,11 @@ fn main() -> std::process::ExitCode {
     let mut session_running = false;
     let mut session_seq: i64 = 0;
     let mut delivery: i64 = 0;
-    let mut last_step: usize = 0;
+    let mut cursor = ScriptCursor {
+        last_step: 0,
+        round: 0,
+        rounds_remaining: args.repeat,
+    };
     let mut last_audio_ms = 0u128;
     let mut last_metrics_ms = 0u128;
     let mut shutdown = false;
@@ -302,7 +324,11 @@ fn main() -> std::process::ExitCode {
                     session_running = true;
                     session_seq = 0;
                     delivery = 0;
-                    last_step = 0;
+                    cursor = ScriptCursor {
+                        last_step: 0,
+                        round: 0,
+                        rounds_remaining: args.repeat,
+                    };
                     let _ = emit(
                         &mut out,
                         &response(id, json!({"sessionId": SESSION_ID, "accepted": true})),
@@ -429,7 +455,7 @@ fn main() -> std::process::ExitCode {
             run_script(
                 &args,
                 &start,
-                &mut last_step,
+                &mut cursor,
                 &mut session_seq,
                 &mut delivery,
                 &mut out,
@@ -466,17 +492,41 @@ fn pacing(args: &MockArgs, target_ms: u128, start: &Instant) -> bool {
     elapsed_ms >= target_ms as f64
 }
 
+/// Replay state for the scripted lifecycle: position in SCRIPT, the current
+/// repeat round, and how many extra rounds remain.
+struct ScriptCursor {
+    last_step: usize,
+    round: u64,
+    rounds_remaining: u64,
+}
+
 fn run_script(
     args: &MockArgs,
     start: &Instant,
-    last_step: &mut usize,
+    cursor: &mut ScriptCursor,
     session_seq: &mut i64,
     delivery: &mut i64,
     out: &mut impl Write,
 ) {
-    while *last_step < SCRIPT.len() {
-        let (at_ms, step) = SCRIPT[*last_step];
-        if !pacing(args, at_ms as u128, start) {
+    if cursor.last_step >= SCRIPT.len() {
+        if cursor.rounds_remaining == 0 {
+            return;
+        }
+        cursor.rounds_remaining -= 1;
+        cursor.round += 1;
+        cursor.last_step = 0;
+    }
+    let round_offset_ns = (cursor.round as i64) * 10_000_000_000i64;
+    let seg_id = |n: u64| -> String {
+        if cursor.round == 0 {
+            format!("seg-{n}")
+        } else {
+            format!("seg-{}-{n}", cursor.round)
+        }
+    };
+    while cursor.last_step < SCRIPT.len() {
+        let (at_ms, step) = SCRIPT[cursor.last_step];
+        if !pacing(args, at_ms as u128 + 10_000 * (cursor.round as u128), start) {
             break;
         }
         let seq = next_seq(session_seq, delivery);
@@ -500,28 +550,28 @@ fn run_script(
                 }),
             ),
             ScriptStep::Running => session_event(1, seq, "state.changed", json!({"state": "running", "reason": "startRequested"})),
-            ScriptStep::S1Partial => session_event(1, seq, "segment.upsert", segment("seg-1", 1, 1_000_000_000, 2_000_000_000, "おはようございます、", "S1", false)),
-            ScriptStep::S1Final => session_event(1, seq, "segment.upsert", segment("seg-1", 2, 1_000_000_000, 2_000_000_000, "おはようございます。会議を始めます。", "S1", true)),
-            ScriptStep::S2Partial => session_event(1, seq, "segment.upsert", segment("seg-2", 1, 3_000_000_000, 4_000_000_000, "それでは、", "S2", false)),
-            ScriptStep::S2Final => session_event(1, seq, "segment.upsert", segment("seg-2", 2, 3_000_000_000, 4_000_000_000, "それでは、議題に入りましょう。", "S2", true)),
-            ScriptStep::S1Long => session_event(1, seq, "segment.upsert", segment("seg-3", 1, 5_000_000_000, 6_000_000_000, "本日の議題は三つあります。まず予算について、次にスケジュール、最後に人事の件についてです。", "S1", false)),
-            ScriptStep::S1LongFinal => session_event(1, seq, "segment.upsert", segment("seg-3", 2, 5_000_000_000, 6_000_000_000, "本日の議題は三つあります。まず予算について、次にスケジュール、最後に人事の件についてです。", "S1", true)),
+            ScriptStep::S1Partial => session_event(1, seq, "segment.upsert", segment(&seg_id(1), 1, 1_000_000_000 + round_offset_ns, 2_000_000_000 + round_offset_ns, "おはようございます、", "S1", false)),
+            ScriptStep::S1Final => session_event(1, seq, "segment.upsert", segment(&seg_id(1), 2, 1_000_000_000 + round_offset_ns, 2_000_000_000 + round_offset_ns, "おはようございます。会議を始めます。", "S1", true)),
+            ScriptStep::S2Partial => session_event(1, seq, "segment.upsert", segment(&seg_id(2), 1, 3_000_000_000 + round_offset_ns, 4_000_000_000 + round_offset_ns, "それでは、", "S2", false)),
+            ScriptStep::S2Final => session_event(1, seq, "segment.upsert", segment(&seg_id(2), 2, 3_000_000_000 + round_offset_ns, 4_000_000_000 + round_offset_ns, "それでは、議題に入りましょう。", "S2", true)),
+            ScriptStep::S1Long => session_event(1, seq, "segment.upsert", segment(&seg_id(3), 1, 5_000_000_000 + round_offset_ns, 6_000_000_000 + round_offset_ns, "本日の議題は三つあります。まず予算について、次にスケジュール、最後に人事の件についてです。", "S1", false)),
+            ScriptStep::S1LongFinal => session_event(1, seq, "segment.upsert", segment(&seg_id(3), 2, 5_000_000_000 + round_offset_ns, 6_000_000_000 + round_offset_ns, "本日の議題は三つあります。まず予算について、次にスケジュール、最後に人事の件についてです。", "S1", true)),
             ScriptStep::Gap => session_event(1, seq, "audio.gap", json!({
                 "source": "remote",
                 "streamID": STREAM_ID,
                 "epoch": 0,
-                "range": {"startNs": 7_000_000_000i64, "endNs": 7_800_000_000i64},
+                "range": {"startNs": 7_000_000_000i64 + round_offset_ns, "endNs": 7_800_000_000i64 + round_offset_ns},
                 "reason": "mock-gap",
                 "droppedFrames": 12
             })),
-            ScriptStep::S2Partial2 => session_event(1, seq, "segment.upsert", segment("seg-4", 1, 8_000_000_000, 9_000_000_000, "これは削除されるセグメントです。", "S2", false)),
-            ScriptStep::S2Removed => session_event(1, seq, "segment.remove", json!({"id": "seg-4", "revision": 2, "source": "remote"})),
-            ScriptStep::S1After => session_event(1, seq, "segment.upsert", segment("seg-5", 1, 9_000_000_000, 10_000_000_000, "ご清聴ありがとうございました。", "S1", true)),
+            ScriptStep::S2Partial2 => session_event(1, seq, "segment.upsert", segment(&seg_id(4), 1, 8_000_000_000 + round_offset_ns, 9_000_000_000 + round_offset_ns, "これは削除されるセグメントです。", "S2", false)),
+            ScriptStep::S2Removed => session_event(1, seq, "segment.remove", json!({"id": seg_id(4), "revision": 2, "source": "remote"})),
+            ScriptStep::S1After => session_event(1, seq, "segment.upsert", segment(&seg_id(5), 1, 9_000_000_000 + round_offset_ns, 10_000_000_000 + round_offset_ns, "ご清聴ありがとうございました。", "S1", true)),
         };
         if emit(out, &frame).is_err() {
             break;
         }
-        *last_step += 1;
+        cursor.last_step += 1;
     }
 }
 

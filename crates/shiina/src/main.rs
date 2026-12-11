@@ -8,15 +8,15 @@ use std::time::Duration;
 use crossterm::event::{Event as CEvent, EventStream};
 use crossterm::tty::IsTty;
 use futures_util::StreamExt;
-use tsumugi_tui::app::{AppState, SessionPhase, UiEvent};
-use tsumugi_tui::cli::{parse, CliOptions, SourceKind};
-use tsumugi_tui::rpc::client::{ClientError, ClientEvent, HANDSHAKE_TIMEOUT, QUERY_TIMEOUT};
-use tsumugi_tui::rpc::dto::{
+use shiina::app::{AppState, SessionPhase, UiEvent};
+use shiina::cli::{parse, CliOptions, SourceKind};
+use shiina::rpc::client::{ClientError, ClientEvent, HANDSHAKE_TIMEOUT, QUERY_TIMEOUT};
+use shiina::rpc::dto::{
     CaptureSelection, ClientInfo, InitializeParams, SessionConfig, StorageConfig,
 };
-use tsumugi_tui::terminal::TuiGuard;
-use tsumugi_tui::ui::keys;
-use tsumugi_tui::worker::{drain_stderr, spawn_worker, terminate_worker, StderrCapture};
+use shiina::terminal::TuiGuard;
+use shiina::ui::keys;
+use shiina::worker::{drain_stderr, spawn_worker, terminate_worker, StderrCapture};
 
 const RENDER_DRAIN_BUDGET_MS: u64 = 4;
 const RENDER_DRAIN_MAX_EVENTS: usize = 64;
@@ -28,13 +28,13 @@ fn main() -> ExitCode {
     let opts = match parse(args) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("tsumugi-tui: {e}");
+            eprintln!("shiina: {e}");
             return ExitCode::from(2);
         }
     };
     if !io::stdin().is_tty() {
         eprintln!(
-            "tsumugi-tui: stdin is not a TTY; the TUI requires an interactive terminal and never enters raw mode on a pipe (exit 2)"
+            "shiina: stdin is not a TTY; the TUI requires an interactive terminal and never enters raw mode on a pipe (exit 2)"
         );
         return ExitCode::from(2);
     }
@@ -49,7 +49,7 @@ fn run(opts: CliOptions) -> Result<(), ExitCode> {
         .enable_all()
         .build()
         .map_err(|e| {
-            eprintln!("tsumugi-tui: failed to start tokio runtime: {e}");
+            eprintln!("shiina: failed to start tokio runtime: {e}");
             ExitCode::from(1)
         })?;
     runtime.block_on(async_run(opts))
@@ -61,7 +61,7 @@ fn resolve_argv(opts: &CliOptions) -> Result<Vec<String>, String> {
             .map_err(|e| format!("cannot resolve current exe: {e}"))?
             .parent()
             .ok_or("no parent dir for current exe")?
-            .join("tsumugi-mock-worker");
+            .join("shiina-mock-worker");
         if !exe.exists() {
             return Err(format!("mock worker not found at {}", exe.display()));
         }
@@ -88,7 +88,7 @@ fn build_config(opts: &CliOptions) -> SessionConfig {
         Some(SourceKind::InputDevice(uid)) => CaptureSelection::InputDevice { uid: uid.clone() },
         Some(SourceKind::File(path)) => CaptureSelection::File {
             path: path.clone(),
-            pace: "realtime".to_string(),
+            pace: opts.pace.as_str().to_string(),
         },
         None => CaptureSelection::SystemWide,
     };
@@ -108,14 +108,14 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
     let argv = match resolve_argv(&opts) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("tsumugi-tui: {e}");
+            eprintln!("shiina: {e}");
             return Err(ExitCode::from(1));
         }
     };
     let mut worker = match spawn_worker(&argv).await {
         Ok(w) => w,
         Err(e) => {
-            eprintln!("tsumugi-tui: failed to spawn worker: {e}");
+            eprintln!("shiina: failed to spawn worker: {e}");
             return Err(ExitCode::from(1));
         }
     };
@@ -123,15 +123,15 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
     tokio::spawn(drain_stderr(worker.stderr, stderr_capture.clone()));
 
     let (client, mut events_rx, mut telemetry_rx, _reader_handle) =
-        tsumugi_tui::rpc::client::RpcClient::spawn(worker.stdout, worker.stdin);
+        shiina::rpc::client::RpcClient::spawn(worker.stdout, worker.stdin);
 
     let mut app = AppState::new(opts.locale.clone(), opts.reduced_motion, opts.fps);
-    app.conn = tsumugi_tui::app::ConnState::Handshaking;
+    app.conn = shiina::app::ConnState::Handshaking;
 
     let init_params = serde_json::to_value(InitializeParams {
-        protocol_version: tsumugi_tui::rpc::dto::PROTOCOL_VERSION,
+        protocol_version: shiina::rpc::dto::PROTOCOL_VERSION,
         client: ClientInfo {
-            name: "tsumugi-tui".to_string(),
+            name: "shiina".to_string(),
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
         },
     })
@@ -141,37 +141,35 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
         .request("initialize", init_params, HANDSHAKE_TIMEOUT)
         .await;
     match handshake {
-        Ok(result) => {
-            match serde_json::from_value::<tsumugi_tui::rpc::dto::InitializeResult>(result) {
-                Ok(init) => {
-                    if init.protocol_version != tsumugi_tui::rpc::dto::PROTOCOL_VERSION {
-                        let _ = client
-                            .request(
-                                "worker.shutdown",
-                                serde_json::json!({}),
-                                SHUTDOWN_RPC_TIMEOUT,
-                            )
-                            .await;
-                        eprintln!(
-                            "tsumugi-tui: worker protocol v{} unsupported (want v1)",
-                            init.protocol_version
-                        );
-                        drop(client);
-                        terminate_worker(&mut worker.child).await;
-                        return Err(ExitCode::from(1));
-                    }
-                    app.reduce(UiEvent::HandshakeOk {
-                        mock: init.mock,
-                        caps: init.capabilities,
-                    });
+        Ok(result) => match serde_json::from_value::<shiina::rpc::dto::InitializeResult>(result) {
+            Ok(init) => {
+                if init.protocol_version != shiina::rpc::dto::PROTOCOL_VERSION {
+                    let _ = client
+                        .request(
+                            "worker.shutdown",
+                            serde_json::json!({}),
+                            SHUTDOWN_RPC_TIMEOUT,
+                        )
+                        .await;
+                    eprintln!(
+                        "shiina: worker protocol v{} unsupported (want v1)",
+                        init.protocol_version
+                    );
+                    drop(client);
+                    terminate_worker(&mut worker.child).await;
+                    return Err(ExitCode::from(1));
                 }
-                Err(e) => {
-                    app.reduce(UiEvent::HandshakeFailed(format!(
-                        "undecodable initializeResult: {e}"
-                    )));
-                }
+                app.reduce(UiEvent::HandshakeOk {
+                    mock: init.mock,
+                    caps: init.capabilities,
+                });
             }
-        }
+            Err(e) => {
+                app.reduce(UiEvent::HandshakeFailed(format!(
+                    "undecodable initializeResult: {e}"
+                )));
+            }
+        },
         Err(e) => {
             app.reduce(UiEvent::HandshakeFailed(e.to_string()));
         }
@@ -191,7 +189,7 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
     let mut tui = match TuiGuard::new() {
         Ok(g) => g,
         Err(e) => {
-            eprintln!("tsumugi-tui: terminal init failed: {e}");
+            eprintln!("shiina: terminal init failed: {e}");
             let _ = client
                 .request(
                     "worker.shutdown",
@@ -223,18 +221,23 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
     {
         let tx = ui_tx.clone();
         tokio::spawn(async move {
-            let mut sigterm = tokio::signal::unix::signal(
-                tokio::signal::unix::SignalKind::terminate(),
-            )
-            .expect("SIGTERM handler");
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("SIGTERM handler");
             sigterm.recv().await;
             let _ = tx.send(UiEvent::Key(keys::KeyAction::Quit)).await;
         });
     }
 
+    let bench = std::env::var("TSUMUGI_BENCH").is_ok();
+    let mut frame_times: Vec<Duration> = Vec::new();
     loop {
         if app.dirty {
-            let _ = tui.terminal.draw(|f| tsumugi_tui::ui::render(f, &app));
+            let draw_start = std::time::Instant::now();
+            let _ = tui.terminal.draw(|f| shiina::ui::render(f, &app));
+            if bench {
+                frame_times.push(draw_start.elapsed());
+            }
             app.dirty = false;
         }
         tokio::select! {
@@ -252,7 +255,7 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
                         app.reduce(UiEvent::Resized { width: w, height: h });
                     }
                     Some(Ok(_)) => {}
-                    Some(Err(e)) => eprintln!("tsumugi-tui: input error: {e}"),
+                    Some(Err(e)) => eprintln!("shiina: input error: {e}"),
                     None => {}
                 }
             }
@@ -262,10 +265,10 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
                         app.reduce(UiEvent::SessionEvent(env));
                     }
                     Some(ClientEvent::OperationEvent(v)) => {
-                        eprintln!("tsumugi-tui: operation.event: {v}");
+                        eprintln!("shiina: operation.event: {v}");
                     }
                     Some(ClientEvent::UnknownNotification { method, .. }) => {
-                        eprintln!("tsumugi-tui: unknown notification: {method}");
+                        eprintln!("shiina: unknown notification: {method}");
                     }
                     None => {
                         app.reduce(UiEvent::WorkerExited(-1));
@@ -287,12 +290,12 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
                 match res {
                     Ok(value) => {
                         if let Ok(list) =
-                            serde_json::from_value::<tsumugi_tui::rpc::dto::SourcesListResult>(value)
+                            serde_json::from_value::<shiina::rpc::dto::SourcesListResult>(value)
                         {
                             app.reduce(UiEvent::Sources(list.sources));
                         }
                     }
-                    Err(e) => eprintln!("tsumugi-tui: sources.list failed: {e}"),
+                    Err(e) => eprintln!("shiina: sources.list failed: {e}"),
                 }
             }
             ev = ui_rx.recv() => {
@@ -312,6 +315,19 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
     }
 
     let exit_code = shutdown_sequence(&mut worker.child, client, &mut app).await;
+    if bench && !frame_times.is_empty() {
+        let mut sorted = frame_times.clone();
+        sorted.sort();
+        let p = |q: f64| sorted[((sorted.len() as f64 - 1.0) * q).round() as usize].as_micros();
+        eprintln!(
+            "TUI-BENCH frames={} p50={}us p95={}us p99={}us max={}us",
+            frame_times.len(),
+            p(0.50),
+            p(0.95),
+            p(0.99),
+            sorted.last().unwrap().as_micros()
+        );
+    }
     exit_code
 }
 
@@ -325,7 +341,7 @@ fn now_seconds() -> f64 {
 
 fn handle_key_action(
     action: keys::KeyAction,
-    client: &tsumugi_tui::rpc::client::RpcClient,
+    client: &shiina::rpc::client::RpcClient,
     app: &mut AppState,
     opts: &CliOptions,
     ui_tx: &tokio::sync::mpsc::Sender<UiEvent>,
@@ -334,7 +350,7 @@ fn handle_key_action(
     app.reduce(UiEvent::Key(action));
     match action {
         K::Start => {
-            if app.session_id.is_none() && app.phase == tsumugi_tui::app::SessionPhase::Idle {
+            if app.session_id.is_none() && app.phase == shiina::app::SessionPhase::Idle {
                 let config = build_config(opts);
                 let params = serde_json::json!({"config": config});
                 let client = client.clone();
@@ -359,7 +375,7 @@ fn handle_key_action(
                             .ok();
                         }
                         Err(e) => {
-                            eprintln!("tsumugi-tui: session.start failed: {e}");
+                            eprintln!("shiina: session.start failed: {e}");
                         }
                     }
                 });
@@ -367,7 +383,7 @@ fn handle_key_action(
         }
         K::Stop => {
             if let Some(session_id) = app.session_id.clone() {
-                if app.phase == tsumugi_tui::app::SessionPhase::Running {
+                if app.phase == shiina::app::SessionPhase::Running {
                     let client = client.clone();
                     tokio::spawn(async move {
                         let _ = client
@@ -384,7 +400,7 @@ fn handle_key_action(
         K::Export => {
             if let Some(session_id) = app.session_id.clone() {
                 if app.export_result.is_none()
-                    && matches!(app.phase, tsumugi_tui::app::SessionPhase::Finished(_))
+                    && matches!(app.phase, shiina::app::SessionPhase::Finished(_))
                 {
                     let client = client.clone();
                     let tx = ui_tx.clone();
@@ -397,7 +413,7 @@ fn handle_key_action(
                             )
                             .await;
                         let view = match result {
-                            Ok(v) => tsumugi_tui::app::ExportResultView {
+                            Ok(v) => shiina::app::ExportResultView {
                                 path: v
                                     .get("path")
                                     .and_then(serde_json::Value::as_str)
@@ -408,7 +424,7 @@ fn handle_key_action(
                                     .and_then(serde_json::Value::as_bool)
                                     .unwrap_or(false),
                             },
-                            Err(e) => tsumugi_tui::app::ExportResultView {
+                            Err(e) => shiina::app::ExportResultView {
                                 path: None,
                                 error: Some(e.to_string()),
                                 incomplete: false,
@@ -441,7 +457,7 @@ fn drain_events(events_rx: &mut tokio::sync::mpsc::Receiver<ClientEvent>, app: &
 
 async fn shutdown_sequence(
     child: &mut tokio::process::Child,
-    client: tsumugi_tui::rpc::client::RpcClient,
+    client: shiina::rpc::client::RpcClient,
     app: &mut AppState,
 ) -> Result<(), ExitCode> {
     if let Some(session_id) = app.session_id.clone() {
@@ -458,9 +474,9 @@ async fn shutdown_sequence(
                     let _ = tokio::time::timeout(ENDED_WAIT, wait_for_ended(app)).await;
                 }
                 Err(ClientError::Timeout | ClientError::Closed | ClientError::Rpc(_)) => {
-                    eprintln!("tsumugi-tui: session.stop failed; terminating worker");
+                    eprintln!("shiina: session.stop failed; terminating worker");
                 }
-                Err(e) => eprintln!("tsumugi-tui: session.stop failed: {e}"),
+                Err(e) => eprintln!("shiina: session.stop failed: {e}"),
             }
         }
     }
@@ -476,11 +492,11 @@ async fn shutdown_sequence(
     match status {
         Some(s) if s.success() => Ok(()),
         Some(s) => {
-            eprintln!("tsumugi-tui: worker exited with {s}");
+            eprintln!("shiina: worker exited with {s}");
             Err(ExitCode::from(1))
         }
         None => {
-            eprintln!("tsumugi-tui: worker did not terminate cleanly");
+            eprintln!("shiina: worker did not terminate cleanly");
             Err(ExitCode::from(1))
         }
     }

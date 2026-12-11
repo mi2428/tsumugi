@@ -1225,6 +1225,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "shiina"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "futures-util",
+ "libc",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "tokio",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1531,21 +1546,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "tsumugi-tui"
-version = "0.1.0"
-dependencies = [
- "crossterm",
- "futures-util",
- "libc",
- "ratatui",
- "serde",
- "serde_json",
- "tokio",
- "unicode-segmentation",
- "unicode-width",
 ]
 
 [[package]]

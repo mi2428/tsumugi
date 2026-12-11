@@ -10,12 +10,29 @@ pub enum SourceKind {
     File(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PaceKind {
+    #[default]
+    Realtime,
+    AsFastAsPossible,
+}
+
+impl PaceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PaceKind::Realtime => "realtime",
+            PaceKind::AsFastAsPossible => "asFastAsPossible",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CliOptions {
     pub worker_path: Option<String>,
     pub mock: bool,
     pub locale: String,
     pub source: Option<SourceKind>,
+    pub pace: PaceKind,
     pub mic: Option<String>,
     pub diarization: String,
     pub no_save: bool,
@@ -32,6 +49,7 @@ impl Default for CliOptions {
             mock: false,
             locale: "ja-JP".to_string(),
             source: None,
+            pace: PaceKind::Realtime,
             mic: None,
             diarization: "off".to_string(),
             no_save: false,
@@ -53,18 +71,19 @@ impl std::fmt::Display for CliError {
 }
 
 pub const USAGE: &str = "\
-tsumugi-tui -- Rust sample TUI for the tsumugi wire protocol v1
+shiina -- Ratatui TUI for the tsumugi wire protocol v1
 
-USAGE: tsumugi-tui [--worker PATH | --mock] [OPTIONS]
+USAGE: shiina [--worker PATH | --mock] [OPTIONS]
 
 OPTIONS:
   --worker PATH        Spawn PATH as the worker process (argv, no shell)
-  --mock               Spawn the bundled tsumugi-mock-worker instead
+  --mock               Spawn the mock worker (build with --features mock)
   --locale LOCALE      ja-JP (default) | en-US
   --app BUNDLE_ID      Capture an application by bundle ID
   --system             Capture the whole system
   --input-device UID   Capture an input device by UID
   --file PATH          Capture from an audio file
+  --pace MODE          File input pace: realtime (default) | asFastAsPossible
   --mic UID            Microphone device UID, or \"default\"
   --diarization MODE   off (default) | streaming
   --no-save            Disable session storage on the worker
@@ -112,14 +131,23 @@ fn parse_str(argv: &[String]) -> Result<CliOptions, CliError> {
                 std::process::exit(0);
             }
             "--version" => {
-                println!("tsumugi-tui {}", env!("CARGO_PKG_VERSION"));
+                println!("shiina {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             "--worker" => {
                 opts.worker_path = Some(need(&mut i, "--worker")?);
             }
             "--mock" => {
-                opts.mock = true;
+                #[cfg(feature = "mock")]
+                {
+                    opts.mock = true;
+                }
+                #[cfg(not(feature = "mock"))]
+                {
+                    return Err(CliError(
+                        "--mock requires building with --features mock".to_string(),
+                    ));
+                }
             }
             "--locale" => {
                 let v = need(&mut i, "--locale")?;
@@ -145,6 +173,18 @@ fn parse_str(argv: &[String]) -> Result<CliOptions, CliError> {
             "--file" => {
                 opts.source = Some(SourceKind::File(need(&mut i, "--file")?));
                 source_count += 1;
+            }
+            "--pace" => {
+                let v = need(&mut i, "--pace")?;
+                opts.pace = match v.as_str() {
+                    "realtime" => PaceKind::Realtime,
+                    "asFastAsPossible" => PaceKind::AsFastAsPossible,
+                    _ => {
+                        return Err(CliError(format!(
+                            "unsupported pace {v}; choose realtime or asFastAsPossible"
+                        )))
+                    }
+                };
             }
             "--mic" => {
                 opts.mic = Some(need(&mut i, "--mic")?);
@@ -214,18 +254,32 @@ mod tests {
         let o = parse_str(&args(&[])).unwrap();
         assert_eq!(o.locale, "ja-JP");
         assert_eq!(o.fps, 30);
+        assert_eq!(o.pace, PaceKind::Realtime);
         assert!(!o.mock);
         assert_eq!(o.diarization, "off");
+    }
+
+    #[cfg(feature = "mock")]
+    #[test]
+    fn accepts_mock_with_feature() {
+        assert!(parse_str(&args(&["--mock"])).unwrap().mock);
+    }
+
+    #[cfg(not(feature = "mock"))]
+    #[test]
+    fn rejects_mock_without_feature() {
+        assert!(parse_str(&args(&["--mock"])).is_err());
     }
 
     #[test]
     fn parses_all_options() {
         let o = parse_str(&args(&[
-            "--mock",
             "--locale",
             "en-US",
             "--app",
             "com.example.app",
+            "--pace",
+            "asFastAsPossible",
             "--mic",
             "default",
             "--diarization",
@@ -240,9 +294,9 @@ mod tests {
             "4",
         ]))
         .unwrap();
-        assert!(o.mock);
         assert_eq!(o.locale, "en-US");
         assert_eq!(o.source, Some(SourceKind::Bundle("com.example.app".into())));
+        assert_eq!(o.pace, PaceKind::AsFastAsPossible);
         assert_eq!(o.mic, Some("default".into()));
         assert_eq!(o.diarization, "streaming");
         assert!(o.no_save);
@@ -263,6 +317,7 @@ mod tests {
         assert!(parse_str(&args(&["--locale", "fr-FR"])).is_err());
         assert!(parse_str(&args(&["--fps", "45"])).is_err());
         assert!(parse_str(&args(&["--diarization", "hybrid"])).is_err());
+        assert!(parse_str(&args(&["--pace", "fast"])).is_err());
         assert!(parse_str(&args(&["--worker"])).is_err());
         assert!(parse_str(&args(&["--bogus"])).is_err());
     }

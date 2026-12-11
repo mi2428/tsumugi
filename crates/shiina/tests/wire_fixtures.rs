@@ -1,7 +1,7 @@
 use serde_json::Value;
+use shiina::rpc::dto::{Incoming, InitializeResult, SnapshotResult};
+use shiina::rpc::framing::FrameReader;
 use std::io::BufRead;
-use tsumugi_tui::rpc::dto::{Incoming, InitializeResult, SnapshotResult};
-use tsumugi_tui::rpc::framing::FrameReader;
 
 const FIXTURE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../protocol/v1/fixtures");
 
@@ -78,7 +78,7 @@ fn lifecycle_segment_upserts_have_identity_and_revision() {
     assert_eq!(p1["textFinal"].as_bool(), Some(false));
     assert_eq!(p2["textFinal"].as_bool(), Some(true));
     assert_eq!(p2["speaker"]["speakerIDs"][0].as_str(), Some("S1"));
-    let decoded: tsumugi_tui::rpc::dto::TranscriptSegment =
+    let decoded: shiina::rpc::dto::TranscriptSegment =
         serde_json::from_value(p2.clone()).unwrap_or_else(|e| panic!("segment decodes: {e}"));
     assert!(decoded.text_final);
     assert_eq!(decoded.speaker_label(), "Speaker 01");
@@ -88,9 +88,8 @@ fn lifecycle_segment_upserts_have_identity_and_revision() {
 fn lifecycle_telemetry_audio_shape() {
     let lines = fixture_lines("lifecycle.jsonl");
     let v = decode(&lines[12]);
-    let t: tsumugi_tui::rpc::dto::TelemetryAudio =
-        serde_json::from_value(v["params"].clone()).unwrap();
-    assert_eq!(t.source, tsumugi_tui::rpc::dto::AudioSourceKind::Remote);
+    let t: shiina::rpc::dto::TelemetryAudio = serde_json::from_value(v["params"].clone()).unwrap();
+    assert_eq!(t.source, shiina::rpc::dto::AudioSourceKind::Remote);
     assert_eq!(t.at_ns, 1_200_000_000);
     assert!((t.rms_dbfs.unwrap() - (-18.4)).abs() < 1e-9);
     assert!((t.peak_dbfs.unwrap() - (-6.2)).abs() < 1e-9);
@@ -100,7 +99,7 @@ fn lifecycle_telemetry_audio_shape() {
 fn lifecycle_session_ended_shape() {
     let lines = fixture_lines("lifecycle.jsonl");
     let v = decode(&lines[15]);
-    let ended: tsumugi_tui::rpc::dto::EndedPayload =
+    let ended: shiina::rpc::dto::EndedPayload =
         serde_json::from_value(v["params"]["event"]["payload"].clone()).unwrap();
     assert_eq!(ended.reason, "consumerStop");
     assert_eq!(ended.duration_ns, 90_000_000_000);
@@ -121,7 +120,7 @@ fn resync_snapshot_decodes_with_segments() {
     assert_eq!(snap.dropped_frames_total, Some(96));
 
     let ev = decode(&lines[2]);
-    let env: tsumugi_tui::rpc::dto::SessionEventEnvelope =
+    let env: shiina::rpc::dto::SessionEventEnvelope =
         serde_json::from_value(ev["params"].clone()).unwrap();
     assert_eq!(env.generation, 2);
     assert_eq!(env.delivery_sequence, 1);
@@ -171,7 +170,7 @@ fn encode_initialize_result_semantically_matches_fixture() {
         worker_version: "0.1.0".to_string(),
         core_schema_version: 1,
         mock: false,
-        capabilities: tsumugi_tui::rpc::dto::Capabilities {
+        capabilities: shiina::rpc::dto::Capabilities {
             locales: vec!["ja-JP".to_string(), "en-US".to_string()],
             diarization: true,
             microphone: true,

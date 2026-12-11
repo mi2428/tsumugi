@@ -73,7 +73,7 @@ final class FramingTests: XCTestCase {
             "23", method: "initialize",
             params: .object([
                 "protocolVersion": .int(99),
-                "client": .object(["name": .string("tsumugi-tui"), "version": .string("0.1.0")]),
+                "client": .object(["name": .string("shiina"), "version": .string("0.1.0")]),
             ]))
         let lines = await harness.sink.waitForCount(1, timeout: .seconds(5))
         let frame = JSONValue.parse(lines?.first ?? "")

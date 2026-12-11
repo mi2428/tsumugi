@@ -1,21 +1,32 @@
 [package]
-name = "tsumugi-tui"
+name = "shiina"
 version = "0.1.0"
 edition = "2021"
-description = "Ratatui sample TUI and deterministic mock worker for the tsumugi wire protocol v1"
+description = "Shiina - Ratatui TUI for the tsumugi wire protocol v1"
 publish = false
+default-run = "shiina"
+
+[features]
+default = []
+mock = []
 
 [[bin]]
-name = "tsumugi-tui"
+name = "shiina"
 path = "src/main.rs"
 
 [[bin]]
-name = "tsumugi-mock-worker"
-path = "src/bin/tsumugi-mock-worker.rs"
+name = "shiina-mock-worker"
+path = "src/bin/shiina-mock-worker.rs"
+required-features = ["mock"]
 
 [lib]
-name = "tsumugi_tui"
+name = "shiina"
 path = "src/lib.rs"
+
+[[test]]
+name = "mock_worker"
+path = "tests/mock_worker.rs"
+required-features = ["mock"]
 
 [dependencies]
 ratatui = "=0.30.2"
@@ -27,6 +38,3 @@ unicode-segmentation = "=1.14.0"
 unicode-width = "=0.2.3"
 libc = "=0.2.191"
 futures-util = { version = "=0.3.31", default-features = false, features = ["std"] }
-
-[profile.release]
-opt-level = 2

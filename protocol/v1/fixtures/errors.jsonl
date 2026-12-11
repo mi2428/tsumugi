@@ -4,5 +4,5 @@
 {"jsonrpc":"2.0","id":"21","error":{"code":-32602,"message":"unsupported locale fr-FR","data":{"code":"invalidParams","recoverable":true,"userAction":"choose ja-JP or en-US","details":null}}}
 {"jsonrpc":"2.0","id":"22","method":"session.start","params":{"config":{"localeIdentifier":"ja-JP","remote":{"kind":"bundleID","bundleID":"us.zoom.xos"},"diarization":"off","storage":{"enabled":true}}}}
 {"jsonrpc":"2.0","id":"22","error":{"code":-32002,"message":"a session is already active","data":{"code":"invalidState","recoverable":true,"userAction":"stop the active session first","details":null}}}
-{"jsonrpc":"2.0","id":"23","method":"initialize","params":{"protocolVersion":99,"client":{"name":"tsumugi-tui","version":"0.1.0"}}}
+{"jsonrpc":"2.0","id":"23","method":"initialize","params":{"protocolVersion":99,"client":{"name":"shiina","version":"0.1.0"}}}
 {"jsonrpc":"2.0","id":"23","error":{"code":-32001,"message":"incompatible protocol version 99","data":{"code":"incompatibleProtocol","recoverable":false,"userAction":"use protocolVersion 1","details":null}}}

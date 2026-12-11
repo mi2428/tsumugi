@@ -30,7 +30,7 @@ final class DispatchLifecycleTests: XCTestCase {
             "1", method: "initialize",
             params: .object([
                 "protocolVersion": .int(1),
-                "client": .object(["name": .string("tsumugi-tui"), "version": .string("0.1.0")]),
+                "client": .object(["name": .string("shiina"), "version": .string("0.1.0")]),
             ]))
         let lines = await harness.sink.waitForCount(1, timeout: timeout)
         let result = JSONValue.parse(lines?.first ?? "")?["result"]

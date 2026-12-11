@@ -167,7 +167,7 @@ async fn reader_task<R: AsyncRead + Unpin>(mut reader: R, inner: Arc<ClientInner
         Ok(()) => fail_all_pending(&inner, ClientError::Closed),
         Err(e) => {
             fail_all_pending(&inner, ClientError::Closed);
-            eprintln!("tsumugi-tui: worker stdout reader ended: {e}");
+            eprintln!("shiina: worker stdout reader ended: {e}");
         }
     }
 }
@@ -176,10 +176,7 @@ fn dispatch_line(inner: &Arc<ClientInner>, line: &str) {
     let v: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => {
-            eprintln!(
-                "tsumugi-tui: malformed frame ignored ({})",
-                abbreviate(line)
-            );
+            eprintln!("shiina: malformed frame ignored ({})", abbreviate(line));
             return;
         }
     };
@@ -202,17 +199,17 @@ fn dispatch_line(inner: &Arc<ClientInner>, line: &str) {
             if let Some(tx) = inner.pending.lock().unwrap().remove(&id) {
                 let _ = tx.send(reply);
             } else {
-                eprintln!("tsumugi-tui: response for unknown id {id} ignored");
+                eprintln!("shiina: response for unknown id {id} ignored");
             }
         }
         Incoming::Notification { method, params } => {
             dispatch_notification(inner, &method, params);
         }
         Incoming::Request { .. } => {
-            eprintln!("tsumugi-tui: worker-initiated request rejected (out of profile)");
+            eprintln!("shiina: worker-initiated request rejected (out of profile)");
         }
         Incoming::Malformed(reason) => {
-            eprintln!("tsumugi-tui: unclassifiable frame ignored: {reason}");
+            eprintln!("shiina: unclassifiable frame ignored: {reason}");
         }
     }
 }
@@ -223,7 +220,7 @@ fn dispatch_notification(inner: &Arc<ClientInner>, method: &str, params: Value) 
             if let Ok(env) = serde_json::from_value::<SessionEventEnvelope>(params) {
                 let _ = inner.events_tx.try_send(ClientEvent::SessionEvent(env));
             } else {
-                eprintln!("tsumugi-tui: undecodable session.event ignored");
+                eprintln!("shiina: undecodable session.event ignored");
             }
         }
         "telemetry.audio" => {

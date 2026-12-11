@@ -150,7 +150,7 @@ fn render_header(f: &mut Frame, area: Rect, app: &AppState) {
     };
     let sim = if app.mock { " [SIMULATION]" } else { "" };
     let title = format!(
-        " tsumugi{} v{} | {} | {} | {}",
+        " shiina{} v{} | {} | {} | {}",
         sim,
         env!("CARGO_PKG_VERSION"),
         app.locale,
@@ -397,7 +397,7 @@ fn render_modal(f: &mut Frame, area: Rect, app: &AppState, kind: ModalKind) {
         }
         ModalKind::ConfirmQuit => f.render_widget(
             Paragraph::new(
-                "Quit tsumugi? The active session will be stopped. [q] again / [Esc] cancel",
+                "Quit shiina? The active session will be stopped. [q] again / [Esc] cancel",
             ),
             inner,
         ),

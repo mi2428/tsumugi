@@ -74,7 +74,7 @@ final class WorkerBinaryTests: XCTestCase {
         let writeHandle = stdin.fileHandleForWriting
 
         let initialize =
-            #"{"jsonrpc":"2.0","id":"1","method":"initialize","params":{"protocolVersion":1,"client":{"name":"tsumugi-tui","version":"0.1.0"}}}"#
+            #"{"jsonrpc":"2.0","id":"1","method":"initialize","params":{"protocolVersion":1,"client":{"name":"shiina","version":"0.1.0"}}}"#
         writeHandle.write(Data(initialize.utf8) + Data([UInt8(ascii: "\n")]))
 
         let handshakeLine = await readLine(from: readFd, timeoutNs: 10_000_000_000)

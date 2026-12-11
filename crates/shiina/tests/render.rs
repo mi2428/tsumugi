@@ -1,8 +1,8 @@
 use ratatui::backend::Backend;
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
-use tsumugi_tui::app::{AppState, UiEvent};
-use tsumugi_tui::rpc::dto::{
+use shiina::app::{AppState, UiEvent};
+use shiina::rpc::dto::{
     AudioSourceKind, Capabilities, SpeakerAttribution, SpeakerKind, TelemetryAudio, TimeSpan,
     TranscriptSegment,
 };
@@ -77,11 +77,11 @@ fn app_with_transcript() -> AppState {
     app
 }
 
-fn envelope_with(seg: TranscriptSegment) -> tsumugi_tui::rpc::dto::SessionEventEnvelope {
-    tsumugi_tui::rpc::dto::SessionEventEnvelope {
+fn envelope_with(seg: TranscriptSegment) -> shiina::rpc::dto::SessionEventEnvelope {
+    shiina::rpc::dto::SessionEventEnvelope {
         generation: 1,
         delivery_sequence: seg.time.start_ns / 1_000_000_000 + 1,
-        event: tsumugi_tui::rpc::dto::CoreEvent {
+        event: shiina::rpc::dto::CoreEvent {
             schema_version: 1,
             session_id: "sess".to_string(),
             sequence: 1,
@@ -128,7 +128,7 @@ fn draw_at(width: u16, height: u16) -> (Terminal<TestBackend>, String) {
     app.reduce(UiEvent::Tick(1.0));
     app.dirty = true;
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    terminal.draw(|f| tsumugi_tui::ui::render(f, &app)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &app)).unwrap();
     let text = buffer_to_string(&terminal);
     (terminal, text)
 }
@@ -189,7 +189,7 @@ fn degrades_to_resize_prompt_when_tiny() {
     });
     app.dirty = true;
     let mut terminal = Terminal::new(TestBackend::new(30, 8)).unwrap();
-    terminal.draw(|f| tsumugi_tui::ui::render(f, &app)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &app)).unwrap();
     let text = buffer_to_string(&terminal);
     assert!(
         text.contains("resize"),
@@ -206,7 +206,7 @@ fn partial_segment_renders_italic_marker() {
     });
     app.dirty = true;
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-    terminal.draw(|f| tsumugi_tui::ui::render(f, &app)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &app)).unwrap();
     let text = buffer_to_string(&terminal);
     assert!(
         compact(&text).contains("まだ確定していない文字列"),
@@ -221,12 +221,12 @@ fn partial_segment_renders_italic_marker() {
 #[test]
 fn help_modal_shows_key_contract() {
     let mut app = app_with_transcript();
-    app.reduce(tsumugi_tui::app::UiEvent::Key(tsumugi_tui::ui::keys::map(
+    app.reduce(shiina::app::UiEvent::Key(shiina::ui::keys::map(
         crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char('?')),
     )));
     app.dirty = true;
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-    terminal.draw(|f| tsumugi_tui::ui::render(f, &app)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &app)).unwrap();
     let text = buffer_to_string(&terminal);
     for key in ["s", "x", "c", "a", "f", "d", "e", "?", "Esc", "q", "Ctrl-C"] {
         assert!(text.contains(key), "help modal missing key {key}:\n{text}");

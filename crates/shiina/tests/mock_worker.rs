@@ -20,7 +20,7 @@ impl Drop for MockSession {
 
 impl MockSession {
     async fn start(speed: &str) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tsumugi-mock-worker"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_shiina-mock-worker"))
             .args(["--speed", speed])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

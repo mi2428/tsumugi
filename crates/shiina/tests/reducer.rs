@@ -1,9 +1,9 @@
-use tsumugi_tui::app::{AppState, ModalKind, SessionPhase, UiEvent};
-use tsumugi_tui::rpc::dto::{
+use shiina::app::{AppState, ModalKind, SessionPhase, UiEvent};
+use shiina::rpc::dto::{
     AudioSourceKind, Capabilities, EndedPayload, GapPayload, SessionEventEnvelope, SnapshotResult,
     SpeakerAttribution, SpeakerKind, TelemetryAudio, TimeSpan, TranscriptSegment,
 };
-use tsumugi_tui::transcript::MAX_SEGMENTS;
+use shiina::transcript::MAX_SEGMENTS;
 
 fn seg(id: &str, revision: i64, start_ns: i64, text: &str, text_final: bool) -> TranscriptSegment {
     TranscriptSegment {
@@ -40,7 +40,7 @@ fn envelope(
     SessionEventEnvelope {
         generation,
         delivery_sequence: delivery,
-        event: tsumugi_tui::rpc::dto::CoreEvent {
+        event: shiina::rpc::dto::CoreEvent {
             schema_version: 1,
             session_id: "sess".to_string(),
             sequence: delivery,
@@ -255,10 +255,10 @@ fn telemetry_drives_meter_and_stale_marks() {
 #[test]
 fn quit_flow_requires_confirmation() {
     let mut app = started_app();
-    app.reduce(UiEvent::Key(tsumugi_tui::ui::keys::map(crossterm_key('q'))));
+    app.reduce(UiEvent::Key(shiina::ui::keys::map(crossterm_key('q'))));
     assert_eq!(app.modal, Some(ModalKind::ConfirmQuit));
     assert!(!app.quit_requested);
-    app.reduce(UiEvent::Key(tsumugi_tui::ui::keys::map(crossterm_key('q'))));
+    app.reduce(UiEvent::Key(shiina::ui::keys::map(crossterm_key('q'))));
     assert!(app.quit_requested);
 }
 
