@@ -310,7 +310,13 @@ impl AppState {
                 self.session_started_at = Some(self.now);
                 self.dropped_frames_total = None;
                 self.needs_snapshot = true;
-                self.phase = SessionPhase::Starting;
+                // Events can land before this response (the response hops
+                // through a spawned task while notifications stream
+                // directly) and may already have advanced the phase; never
+                // downgrade it back to Starting.
+                if self.phase == SessionPhase::Idle {
+                    self.phase = SessionPhase::Starting;
+                }
                 self.dirty = true;
             }
             UiEvent::SessionEvent(env) => self.apply_session_event(env),
@@ -377,6 +383,18 @@ impl AppState {
     }
 
     fn apply_session_event(&mut self, env: crate::rpc::dto::SessionEventEnvelope) {
+        // Events can land before the session.start response resolves
+        // (responses hop through a spawned task while notifications stream
+        // directly to the UI), so adopt the event's session instead of
+        // dropping pre-SessionStarted traffic. A response for a different
+        // session is still ignored below.
+        if self.session_id.is_none() {
+            self.session_id = Some(env.event.session_id.clone());
+            if self.phase == SessionPhase::Idle {
+                self.phase = SessionPhase::Running;
+            }
+            self.dirty = true;
+        }
         let expected = match &self.session_id {
             Some(id) => id.clone(),
             None => return,
@@ -611,6 +629,22 @@ impl AppState {
 
     fn apply_snapshot(&mut self, snap: SnapshotResult) {
         self.generation = snap.generation;
+        // Reflect the worker's own view of the session; a client that only
+        // adopted events so far learns the authoritative state here.
+        if self.session_id.is_none() {
+            self.session_id = Some(snap.session_id.clone());
+        }
+        if matches!(self.phase, SessionPhase::Idle | SessionPhase::Starting) {
+            self.phase = match snap.state.as_str() {
+                "running" => SessionPhase::Running,
+                "stopping" => SessionPhase::Stopping,
+                "ended" => SessionPhase::Finished(Box::default()),
+                _ => self.phase.clone(),
+            };
+        }
+        // The snapshot is the authoritative retained tail: it replaces the
+        // local transcript wholesale, and the delivery counter follows the
+        // worker's view (it resets on generation changes during resync).
         self.last_delivery = snap.delivery_baseline;
         self.transcript.apply_snapshot(snap.segments);
         self.wrap_cache.clear();

@@ -293,6 +293,58 @@ fn wrap_cache_hit_does_not_duplicate_speaker_label_and_stays_bounded() {
     );
 }
 
+/// Locate `needle` in the rendered buffer and return the style of its first
+/// cell. CJK graphemes leave a trailing blank cell in the raw buffer (see
+/// [`compact`]), so both the text and the cell mapping skip blank symbols.
+fn find_cell_style(t: &Terminal<TestBackend>, needle: &str) -> Option<(Color, Modifier)> {
+    let area = t.backend().size().unwrap();
+    let mut compact = String::new();
+    let mut cell_of_char: Vec<usize> = Vec::new();
+    let mut styles: Vec<(Color, Modifier)> = Vec::new();
+    for y in 0..area.height {
+        for x in 0..area.width {
+            if let Some(c) = t.backend().buffer().cell((x, y)) {
+                #[allow(deprecated)]
+                let skip = c.skip;
+                if skip {
+                    continue;
+                }
+                let idx = styles.len();
+                styles.push((c.fg, c.modifier));
+                for ch in c.symbol().chars() {
+                    if ch != ' ' {
+                        compact.push(ch);
+                        cell_of_char.push(idx);
+                    }
+                }
+            }
+        }
+    }
+    let byte = compact.find(needle)?;
+    let char_idx = compact[..byte].chars().count();
+    let cell = *cell_of_char.get(char_idx)?;
+    styles.get(cell).copied()
+}
+
+#[test]
+fn partial_and_final_segments_have_distinct_styles() {
+    let (t, _text) = draw_at(100, 30);
+    // app_with_transcript renders a partial ("まだ確定していない文字列") and a
+    // final ("おはよう…") segment; their body styles must differ as designed.
+    let (fg, modifier) = find_cell_style(&t, "まだ確定").expect("partial text found");
+    assert_eq!(fg, DIM, "partial body must use dim fg");
+    assert!(
+        modifier.contains(Modifier::ITALIC),
+        "partial body must be italic"
+    );
+    let (fg2, modifier2) = find_cell_style(&t, "おはよう").expect("final text found");
+    assert_eq!(fg2, FG, "final body must use normal fg");
+    assert!(
+        !modifier2.contains(Modifier::ITALIC),
+        "final body must not be italic"
+    );
+}
+
 #[test]
 fn renders_at_80x24() {
     let (_t, text) = draw_at(80, 24);

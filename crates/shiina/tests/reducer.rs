@@ -71,6 +71,127 @@ fn started_app() -> AppState {
 }
 
 #[test]
+fn events_before_session_started_are_adopted_and_survive_snapshot() {
+    let mut app = AppState::new(
+        "ja-JP".to_string(),
+        false,
+        30,
+        shiina::theme::Theme::mocha(),
+    );
+    app.reduce(UiEvent::HandshakeOk {
+        mock: true,
+        caps: Capabilities::default(),
+    });
+    // The worker streams events before the session.start response resolves
+    // (response routing hops through a spawned task); none may be dropped.
+    app.reduce(UiEvent::SessionEvent(envelope(
+        1,
+        1,
+        "state.changed",
+        serde_json::json!({"state": "running"}),
+    )));
+    app.reduce(UiEvent::SessionEvent(envelope(
+        1,
+        2,
+        "segment.upsert",
+        serde_json::to_value(seg("a", 1, 0, "first words", true)).unwrap(),
+    )));
+    assert_eq!(app.session_id.as_deref(), Some("sess"), "session adopted");
+    assert!(matches!(app.phase, SessionPhase::Running), "phase advanced");
+    assert_eq!(app.transcript.len(), 1);
+
+    // The response resolves afterwards; it must not downgrade the phase.
+    app.reduce(UiEvent::SessionStarted {
+        session_id: "sess".to_string(),
+        config: None,
+        wall: None,
+    });
+    assert!(
+        matches!(app.phase, SessionPhase::Running),
+        "response must not downgrade phase"
+    );
+
+    // The follow-up snapshot re-provides the worker's retained tail (the
+    // events up to the baseline are covered by it) - content survives.
+    let snap_seg = seg("a", 1, 0, "first words", true);
+    app.reduce(UiEvent::Snapshot(SnapshotResult {
+        session_id: "sess".to_string(),
+        generation: 1,
+        state: "running".to_string(),
+        configuration: None,
+        sources: vec![],
+        mic_active: None,
+        diarization_active: None,
+        diarization_degraded: None,
+        gap_count: None,
+        dropped_frames_total: None,
+        last_sequence: None,
+        started_at: None,
+        incomplete: None,
+        delivery_baseline: 2,
+        segments: vec![snap_seg],
+        truncated: None,
+        truncated_before_ns: None,
+        warnings: vec![],
+        storage: None,
+    }));
+    assert_eq!(
+        app.transcript.len(),
+        1,
+        "snapshot re-establishes the adopted content"
+    );
+    assert_eq!(app.last_delivery, 2, "delivery never regresses");
+
+    // Streaming continues past the baseline without a resync.
+    app.reduce(UiEvent::SessionEvent(envelope(
+        1,
+        3,
+        "segment.upsert",
+        serde_json::to_value(seg("b", 1, 1_000_000_000, "second words", true)).unwrap(),
+    )));
+    assert_eq!(app.transcript.len(), 2);
+}
+
+#[test]
+fn baseline_zero_snapshot_replaces_state() {
+    let mut app = started_app();
+    app.reduce(UiEvent::SessionEvent(envelope(
+        1,
+        1,
+        "segment.upsert",
+        serde_json::to_value(seg("a", 1, 0, "old", true)).unwrap(),
+    )));
+    app.reduce(UiEvent::Snapshot(SnapshotResult {
+        session_id: "sess".to_string(),
+        generation: 1,
+        state: "running".to_string(),
+        configuration: None,
+        sources: vec![],
+        mic_active: None,
+        diarization_active: None,
+        diarization_degraded: None,
+        gap_count: None,
+        dropped_frames_total: None,
+        last_sequence: None,
+        started_at: None,
+        incomplete: None,
+        delivery_baseline: 0,
+        segments: vec![seg("b", 1, 0, "fresh", true)],
+        truncated: None,
+        truncated_before_ns: None,
+        warnings: vec![],
+        storage: None,
+    }));
+    assert_eq!(
+        app.transcript.len(),
+        1,
+        "baseline-0 snapshot is authoritative"
+    );
+    // The counter follows the worker's baseline (resyncs reset it).
+    assert_eq!(app.last_delivery, 0);
+}
+
+#[test]
 fn stale_generation_ignored_and_marks_resync() {
     let mut app = started_app();
     app.generation = 2;

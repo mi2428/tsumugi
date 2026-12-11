@@ -236,12 +236,16 @@ fn main() -> std::process::ExitCode {
     let mut rng = Rng(args.seed);
     let start = Instant::now();
     let mut session_running = false;
-    let mut session_seq: i64 = 0;
-    let mut delivery: i64 = 0;
+    let mut diar_on = false;
+    // Worker's retained-segment view, so session.snapshot can honestly return
+    // the live tail instead of a lying empty list (SPEC 4.4).
+    let mut retained = RetainedSegments::default();
     let mut cursor = ScriptCursor {
         last_step: 0,
         round: 0,
         rounds_remaining: args.repeat,
+        seq: 0,
+        delivery: 0,
     };
     let mut last_audio_ms = 0u128;
     let mut last_metrics_ms = 0u128;
@@ -328,12 +332,20 @@ fn main() -> std::process::ExitCode {
                     );
                 } else {
                     session_running = true;
-                    session_seq = 0;
-                    delivery = 0;
+                    // Respect the requested diarization mode (client sends
+                    // SessionConfig under params.config; default off).
+                    diar_on = params
+                        .get("config")
+                        .and_then(|c| c.get("diarization"))
+                        .and_then(Value::as_str)
+                        .map(|m| m == "streaming")
+                        .unwrap_or(false);
                     cursor = ScriptCursor {
                         last_step: 0,
                         round: 0,
                         rounds_remaining: args.repeat,
+                        seq: 0,
+                        delivery: 0,
                     };
                     let _ = emit(
                         &mut out,
@@ -353,15 +365,15 @@ fn main() -> std::process::ExitCode {
                             "configuration": null,
                             "sources": [],
                             "micActive": false,
-                            "diarizationActive": true,
+                            "diarizationActive": diar_on,
                             "diarizationDegraded": false,
                             "gapCount": 1,
                             "droppedFramesTotal": 12,
-                            "lastSequence": session_seq,
+                            "lastSequence": cursor.seq,
                             "startedAt": BASE_WALL,
                             "incomplete": false,
-                            "deliveryBaseline": delivery,
-                            "segments": [],
+                            "deliveryBaseline": cursor.delivery,
+                            "segments": retained.segments(),
                             "truncated": false,
                             "truncatedBeforeNs": null,
                             "warnings": [],
@@ -390,7 +402,7 @@ fn main() -> std::process::ExitCode {
                         &mut out,
                         &session_event(
                             1,
-                            next_seq(&mut session_seq, &mut delivery),
+                            next_seq(&mut cursor),
                             "state.changed",
                             json!({"state": "stopping", "reason": "stopRequested"}),
                         ),
@@ -399,7 +411,7 @@ fn main() -> std::process::ExitCode {
                         &mut out,
                         &session_event(
                             1,
-                            next_seq(&mut session_seq, &mut delivery),
+                            next_seq(&mut cursor),
                             "session.ended",
                             json!({
                                 "reason": "consumerStop",
@@ -412,6 +424,7 @@ fn main() -> std::process::ExitCode {
                         ),
                     );
                     session_running = false;
+                    diar_on = false;
                 }
             }
             (Some(id), "session.export") => {
@@ -458,20 +471,14 @@ fn main() -> std::process::ExitCode {
         }
 
         if session_running {
-            run_script(
-                &args,
-                &start,
-                &mut cursor,
-                &mut session_seq,
-                &mut delivery,
-                &mut out,
-            );
+            run_script(&args, &start, &mut cursor, diar_on, &mut retained, &mut out);
             emit_telemetry(
                 &args,
                 &start,
                 &mut rng,
                 &mut last_audio_ms,
                 &mut last_metrics_ms,
+                diar_on,
                 &mut out,
             );
         }
@@ -484,10 +491,10 @@ fn main() -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
-fn next_seq(session_seq: &mut i64, delivery: &mut i64) -> i64 {
-    *session_seq += 1;
-    *delivery += 1;
-    *session_seq
+fn next_seq(cursor: &mut ScriptCursor) -> i64 {
+    cursor.seq += 1;
+    cursor.delivery += 1;
+    cursor.seq
 }
 
 fn pacing(args: &MockArgs, target_ms: u128, start: &Instant) -> bool {
@@ -504,14 +511,58 @@ struct ScriptCursor {
     last_step: usize,
     round: u64,
     rounds_remaining: u64,
+    seq: i64,
+    delivery: i64,
+}
+
+/// Worker's retained-segment view so session.snapshot honestly returns the
+/// live tail (SPEC 4.4) instead of a lying empty list. Bounded like a Core
+/// retention cap: the most recent 64 segments survive.
+#[derive(Default)]
+struct RetainedSegments {
+    map: std::collections::HashMap<String, Value>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl RetainedSegments {
+    fn track(&mut self, frame: &Value) {
+        match frame["params"]["event"]["type"].as_str() {
+            Some("segment.upsert") => {
+                let payload = frame["params"]["event"]["payload"].clone();
+                if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                    let id = id.to_string();
+                    if self.map.insert(id.clone(), payload).is_none() {
+                        self.order.push_back(id);
+                    }
+                    if self.order.len() > 64 {
+                        if let Some(old) = self.order.pop_front() {
+                            self.map.remove(&old);
+                        }
+                    }
+                }
+            }
+            Some("segment.remove") => {
+                if let Some(id) = frame["params"]["event"]["payload"]["id"].as_str() {
+                    let id = id.to_string();
+                    self.map.remove(&id);
+                    self.order.retain(|k| k != &id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn segments(&self) -> Vec<Value> {
+        self.map.values().cloned().collect()
+    }
 }
 
 fn run_script(
     args: &MockArgs,
     start: &Instant,
     cursor: &mut ScriptCursor,
-    session_seq: &mut i64,
-    delivery: &mut i64,
+    diar_on: bool,
+    retained: &mut RetainedSegments,
     out: &mut impl Write,
 ) {
     if cursor.last_step >= SCRIPT.len() {
@@ -523,11 +574,14 @@ fn run_script(
         cursor.last_step = 0;
     }
     let round_offset_ns = (cursor.round as i64) * 10_000_000_000i64;
+    // Capture the round up front: seg_id must not borrow cursor, which
+    // next_seq(&mut cursor) advances inside the loop.
+    let seg_round = cursor.round;
     let seg_id = |n: u64| -> String {
-        if cursor.round == 0 {
+        if seg_round == 0 {
             format!("seg-{n}")
         } else {
-            format!("seg-{}-{n}", cursor.round)
+            format!("seg-{}-{n}", seg_round)
         }
     };
     while cursor.last_step < SCRIPT.len() {
@@ -535,7 +589,7 @@ fn run_script(
         if !pacing(args, at_ms as u128 + 10_000 * (cursor.round as u128), start) {
             break;
         }
-        let seq = next_seq(session_seq, delivery);
+        let seq = next_seq(cursor);
         let frame = match step {
             ScriptStep::Started => session_event(
                 1,
@@ -550,7 +604,7 @@ fn run_script(
                         "localeIdentifier": "ja-JP",
                         "remote": {"kind": "bundleID", "bundleID": "com.example.mock-meeting"},
                         "microphoneDeviceUID": null,
-                        "diarization": "streaming",
+                        "diarization": if diar_on { "streaming" } else { "off" },
                         "storage": {"enabled": true}
                     }
                 }),
@@ -574,6 +628,26 @@ fn run_script(
             ScriptStep::S2Removed => session_event(1, seq, "segment.remove", json!({"id": seg_id(4), "revision": 2, "source": "remote"})),
             ScriptStep::S1After => session_event(1, seq, "segment.upsert", segment(&seg_id(5), 1, 9_000_000_000 + round_offset_ns, 10_000_000_000 + round_offset_ns, "ご清聴ありがとうございました。", "S1", true)),
         };
+        // With diarization off the script's S1/S2 attribution is suppressed:
+        // segments stream as unattributed (unknown, no ids) so the UI stays
+        // source-badge only, mirroring what Core reports in that mode.
+        let mut frame = frame;
+        if !diar_on {
+            if let Some(speaker) = frame
+                .get_mut("params")
+                .and_then(|p| p.get_mut("event"))
+                .and_then(|e| e.get_mut("payload"))
+                .and_then(|p| p.get_mut("speaker"))
+            {
+                *speaker = json!({
+                    "kind": "unknown",
+                    "speakerIDs": [],
+                    "confidence": null,
+                    "displayName": null
+                });
+            }
+        }
+        retained.track(&frame);
         if emit(out, &frame).is_err() {
             break;
         }
@@ -587,6 +661,7 @@ fn emit_telemetry(
     rng: &mut Rng,
     last_audio_ms: &mut u128,
     last_metrics_ms: &mut u128,
+    diar_on: bool,
     out: &mut impl Write,
 ) {
     let now_ms = start.elapsed().as_millis();
@@ -634,7 +709,7 @@ fn emit_telemetry(
                 "rssBytes": 48_000_000i64,
                 "asrLagMs": 800.0,
                 "gapCount": 1,
-                "diarizationState": "active",
+                "diarizationState": if diar_on { "active" } else { "off" },
                 "queueHighWater": 3
             }),
         );

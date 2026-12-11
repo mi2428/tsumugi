@@ -235,7 +235,8 @@ fn render_main(f: &mut Frame, area: Rect, app: &mut AppState) {
             Constraint::Length(34),
         ])
         .split(area);
-        let left = Layout::vertical([Constraint::Min(10), Constraint::Length(8)]).split(cols[0]);
+        let left = Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(cols[0]);
         let right = Layout::vertical([Constraint::Length(9), Constraint::Min(6)]).split(cols[2]);
         render_audio_panel(f, left[0], app);
         render_sources_panel(f, left[1], app);
@@ -382,7 +383,7 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
     let block = panel_block("AUDIO", theme, true);
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
-    if inner.height < 3 || inner.width < 16 {
+    if inner.height < 2 || inner.width < 16 {
         return;
     }
     let bar_w = inner.width as usize;
@@ -418,8 +419,9 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
             },
         );
         row += 1;
-        let chart_h = inner.height.saturating_sub(row).min(5);
-        if key == AudioSourceKind::Remote && chart_h >= 2 {
+        // Fixed 4-row history per source; never grows into the FFT section.
+        let chart_h = (inner.height - row).min(4);
+        if chart_h >= 2 {
             let hist: Vec<(f64, f64)> = meter
                 .map(|m| {
                     m.history
@@ -439,12 +441,61 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
             row += chart_h;
         }
     }
-    if row < inner.height {
-        let fft_area = Rect {
-            height: inner.height - row,
-            ..area_at(inner, row)
+    if row >= inner.height {
+        return;
+    }
+    let rest = Rect {
+        height: inner.height - row,
+        ..area_at(inner, row)
+    };
+    let caps_spectrum = app.caps.as_ref().map(|c| c.spectrum).unwrap_or(false);
+    let state = app.spectrum.get(AudioSourceKind::Remote.as_str());
+    let has_spectrum = caps_spectrum && state.is_some_and(|s| !s.bins.is_empty());
+    if !has_spectrum {
+        // Fallback ribbon keeps its own inline "FFT n/a" label.
+        let meter = app.audio.get(AudioSourceKind::Remote.as_str());
+        let ribbon = match meter {
+            Some(m) => crate::animation::render_ribbon(
+                m,
+                rest.width.saturating_sub(2) as usize,
+                app.reduced_motion,
+                app.now,
+            ),
+            None => " ".repeat(rest.width.saturating_sub(2) as usize),
         };
-        render_spectrum(f, fft_area, app);
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("FFT n/a ", Style::default().fg(theme.faint)),
+                Span::styled(ribbon, Style::default().fg(theme.animation_fg)),
+            ])),
+            rest,
+        );
+        return;
+    }
+    let stale = state.unwrap().is_stale(app.now);
+    f.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            if stale { "FFT (stale)" } else { "FFT" },
+            Style::default().fg(theme.faint),
+        ))),
+        Rect {
+            height: 1,
+            ..area_at(inner, row)
+        },
+    );
+    row += 1;
+    if row < inner.height {
+        let fft_h = (inner.height - row).min(6);
+        if fft_h >= 2 {
+            render_spectrum(
+                f,
+                Rect {
+                    height: fft_h,
+                    ..area_at(inner, row)
+                },
+                app,
+            );
+        }
     }
 }
 
@@ -886,26 +937,24 @@ fn render_diagnostics_panel(f: &mut Frame, area: Rect, app: &AppState) {
         .iter()
         .filter_map(|m| m.queue_high_water.map(|v| v.max(0) as u64))
         .collect();
-    let spark_area_h = 2u16.min(inner.height - 1);
-    let split =
-        Layout::vertical([Constraint::Length(spark_area_h), Constraint::Min(3)]).split(inner);
-    let spark_cols = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(split[0]);
-    f.render_widget(
-        Sparkline::default()
-            .data(&lag_hist)
-            .style(Style::default().fg(theme.warn)),
-        spark_cols[0],
-    );
-    f.render_widget(
-        Sparkline::default()
-            .data(&backlog_hist)
-            .style(Style::default().fg(theme.meter_sys)),
-        spark_cols[1],
-    );
     let (stderr_lines, stderr_bytes) = app.stderr_totals;
     let resync = if app.needs_resync { "yes" } else { "no" };
+    let live = match app.metrics.as_ref() {
+        Some(m) => format!(
+            "lag now {} | backlog HW {} | cpu {:.1}% rss {:.1}MB",
+            m.asr_lag_ms
+                .map(|v| format!("{:.0}ms", v))
+                .unwrap_or_else(|| "n/a".to_string()),
+            m.queue_high_water
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "n/a".to_string()),
+            m.cpu_percent.unwrap_or(0.0),
+            m.rss_bytes.unwrap_or(0) as f64 / 1_048_576.0,
+        ),
+        None => "metrics n/a".to_string(),
+    };
     let info = vec![
+        Line::from(Span::styled(live, Style::default().fg(theme.fg))),
         Line::from(Span::styled(
             format!(
                 "wrn {} (sup {}) gaps {} resync {}",
@@ -936,11 +985,76 @@ fn render_diagnostics_panel(f: &mut Frame, area: Rect, app: &AppState) {
             Style::default().fg(theme.fg),
         )),
     ];
+    // Fixed-height labeled sparklines; the metrics list follows right after
+    // (no mid-panel gap), leftover height stays blank at the bottom.
+    let info_h = (info.len() as u16).clamp(1, inner.height.saturating_sub(2));
+    let top_h = inner.height - info_h;
+    let info_top = if top_h >= 8 { 8u16 } else { top_h.saturating_sub(2) };
+    let info_area = Rect {
+        y: inner.y + info_top,
+        height: info_h,
+        ..inner
+    };
+    let top = Rect {
+        height: top_h,
+        ..inner
+    };
+    if top_h >= 8 {
+        let sections = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Min(0),
+        ])
+        .split(top);
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "lag ms",
+                Style::default().fg(theme.faint),
+            ))),
+            sections[0],
+        );
+        f.render_widget(
+            Sparkline::default()
+                .data(&lag_hist)
+                .style(Style::default().fg(theme.warn)),
+            sections[1],
+        );
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "backlog",
+                Style::default().fg(theme.faint),
+            ))),
+            sections[2],
+        );
+        f.render_widget(
+            Sparkline::default()
+                .data(&backlog_hist)
+                .style(Style::default().fg(theme.meter_sys)),
+            sections[3],
+        );
+    } else if top_h >= 2 {
+        let spark_cols =
+            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(top);
+        f.render_widget(
+            Sparkline::default()
+                .data(&lag_hist)
+                .style(Style::default().fg(theme.warn)),
+            spark_cols[0],
+        );
+        f.render_widget(
+            Sparkline::default()
+                .data(&backlog_hist)
+                .style(Style::default().fg(theme.meter_sys)),
+            spark_cols[1],
+        );
+    }
     let show = info
         .into_iter()
-        .take(split[1].height as usize)
+        .take(info_area.height as usize)
         .collect::<Vec<_>>();
-    f.render_widget(Paragraph::new(show), split[1]);
+    f.render_widget(Paragraph::new(show), info_area);
 }
 
 fn shiina_protocol_version() -> i64 {
