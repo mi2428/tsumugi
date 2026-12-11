@@ -10,17 +10,13 @@ use crossterm::tty::IsTty;
 use futures_util::StreamExt;
 use tsumugi_tui::app::{AppState, SessionPhase, UiEvent};
 use tsumugi_tui::cli::{parse, CliOptions, SourceKind};
-use tsumugi_tui::rpc::client::{
-    ClientError, ClientEvent, HANDSHAKE_TIMEOUT, QUERY_TIMEOUT,
-};
+use tsumugi_tui::rpc::client::{ClientError, ClientEvent, HANDSHAKE_TIMEOUT, QUERY_TIMEOUT};
 use tsumugi_tui::rpc::dto::{
     CaptureSelection, ClientInfo, InitializeParams, SessionConfig, StorageConfig,
 };
 use tsumugi_tui::terminal::TuiGuard;
 use tsumugi_tui::ui::keys;
-use tsumugi_tui::worker::{
-    drain_stderr, spawn_worker, terminate_worker, StderrCapture,
-};
+use tsumugi_tui::worker::{drain_stderr, spawn_worker, terminate_worker, StderrCapture};
 
 const RENDER_DRAIN_BUDGET_MS: u64 = 4;
 const RENDER_DRAIN_MAX_EVENTS: usize = 64;
@@ -85,7 +81,9 @@ fn resolve_argv(opts: &CliOptions) -> Result<Vec<String>, String> {
 
 fn build_config(opts: &CliOptions) -> SessionConfig {
     let remote = match &opts.source {
-        Some(SourceKind::Bundle(b)) => CaptureSelection::BundleId { bundle_id: b.clone() },
+        Some(SourceKind::Bundle(b)) => CaptureSelection::BundleId {
+            bundle_id: b.clone(),
+        },
         Some(SourceKind::System) => CaptureSelection::SystemWide,
         Some(SourceKind::InputDevice(uid)) => CaptureSelection::InputDevice { uid: uid.clone() },
         Some(SourceKind::File(path)) => CaptureSelection::File {
@@ -100,7 +98,9 @@ fn build_config(opts: &CliOptions) -> SessionConfig {
         microphone_device_uid: opts.mic.clone().filter(|m| m != "default"),
         diarization: opts.diarization.clone(),
         require_diarization: None,
-        storage: StorageConfig { enabled: !opts.no_save },
+        storage: StorageConfig {
+            enabled: !opts.no_save,
+        },
     }
 }
 
@@ -122,14 +122,10 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
     let stderr_capture = Arc::new(StderrCapture::default());
     tokio::spawn(drain_stderr(worker.stderr, stderr_capture.clone()));
 
-    let (client, mut events_rx, mut telemetry_rx, reader_handle) =
+    let (client, mut events_rx, mut telemetry_rx, _reader_handle) =
         tsumugi_tui::rpc::client::RpcClient::spawn(worker.stdout, worker.stdin);
 
-    let mut app = AppState::new(
-        opts.locale.clone(),
-        opts.reduced_motion,
-        opts.fps,
-    );
+    let mut app = AppState::new(opts.locale.clone(), opts.reduced_motion, opts.fps);
     app.conn = tsumugi_tui::app::ConnState::Handshaking;
 
     let init_params = serde_json::to_value(InitializeParams {
@@ -141,53 +137,70 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
     })
     .unwrap_or_default();
 
-    let handshake = client.request("initialize", init_params, HANDSHAKE_TIMEOUT).await;
+    let handshake = client
+        .request("initialize", init_params, HANDSHAKE_TIMEOUT)
+        .await;
     match handshake {
-        Ok(result) => match serde_json::from_value::<tsumugi_tui::rpc::dto::InitializeResult>(result) {
-            Ok(init) => {
-                if init.protocol_version != tsumugi_tui::rpc::dto::PROTOCOL_VERSION {
-                    let _ = client
-                        .request(
-                            "worker.shutdown",
-                            serde_json::json!({}),
-                            SHUTDOWN_RPC_TIMEOUT,
-                        )
-                        .await;
-                    eprintln!(
-                        "tsumugi-tui: worker protocol v{} unsupported (want v1)",
-                        init.protocol_version
-                    );
-                    terminate_worker(&mut worker.child, &mut worker.stdin).await;
-                    return Err(ExitCode::from(1));
+        Ok(result) => {
+            match serde_json::from_value::<tsumugi_tui::rpc::dto::InitializeResult>(result) {
+                Ok(init) => {
+                    if init.protocol_version != tsumugi_tui::rpc::dto::PROTOCOL_VERSION {
+                        let _ = client
+                            .request(
+                                "worker.shutdown",
+                                serde_json::json!({}),
+                                SHUTDOWN_RPC_TIMEOUT,
+                            )
+                            .await;
+                        eprintln!(
+                            "tsumugi-tui: worker protocol v{} unsupported (want v1)",
+                            init.protocol_version
+                        );
+                        drop(client);
+                        terminate_worker(&mut worker.child).await;
+                        return Err(ExitCode::from(1));
+                    }
+                    app.reduce(UiEvent::HandshakeOk {
+                        mock: init.mock,
+                        caps: init.capabilities,
+                    });
                 }
-                app.reduce(UiEvent::HandshakeOk { mock: init.mock, caps: init.capabilities });
+                Err(e) => {
+                    app.reduce(UiEvent::HandshakeFailed(format!(
+                        "undecodable initializeResult: {e}"
+                    )));
+                }
             }
-            Err(e) => {
-                app.reduce(UiEvent::HandshakeFailed(format!("undecodable initializeResult: {e}")));
-            }
-        },
+        }
         Err(e) => {
             app.reduce(UiEvent::HandshakeFailed(e.to_string()));
         }
     }
 
-    let mut sources_rx = {
+    let (sources_tx, mut sources_rx) = tokio::sync::mpsc::unbounded_channel();
+    {
         let client = client.clone();
         tokio::spawn(async move {
-            client
+            let result = client
                 .request("sources.list", serde_json::json!({}), QUERY_TIMEOUT)
-                .await
-        })
-    };
+                .await;
+            let _ = sources_tx.send(result);
+        });
+    }
 
     let mut tui = match TuiGuard::new() {
         Ok(g) => g,
         Err(e) => {
             eprintln!("tsumugi-tui: terminal init failed: {e}");
             let _ = client
-                .request("worker.shutdown", serde_json::json!({}), SHUTDOWN_RPC_TIMEOUT)
+                .request(
+                    "worker.shutdown",
+                    serde_json::json!({}),
+                    SHUTDOWN_RPC_TIMEOUT,
+                )
                 .await;
-            terminate_worker(&mut worker.child, &mut worker.stdin).await;
+            drop(client);
+            terminate_worker(&mut worker.child).await;
             return Err(ExitCode::from(1));
         }
     };
@@ -195,27 +208,42 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis((1000 / opts.fps.max(1)) as u64));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .expect("SIGTERM handler");
-    let mut sigint = tokio::signal::ctrl_c();
-    let mut started = false;
+    let (ui_tx, mut ui_rx) = tokio::sync::mpsc::channel::<UiEvent>(32);
+
+    // Signals are forwarded as UiEvent::Key(Quit) through ui_tx so the main
+    // select loop owns the single shutdown path; a dedicated task survives
+    // even when the EventStream side is busy (fixes missed SIGINT stalls).
+    {
+        let tx = ui_tx.clone();
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            let _ = tx.send(UiEvent::Key(keys::KeyAction::Quit)).await;
+        });
+    }
+    {
+        let tx = ui_tx.clone();
+        tokio::spawn(async move {
+            let mut sigterm = tokio::signal::unix::signal(
+                tokio::signal::unix::SignalKind::terminate(),
+            )
+            .expect("SIGTERM handler");
+            sigterm.recv().await;
+            let _ = tx.send(UiEvent::Key(keys::KeyAction::Quit)).await;
+        });
+    }
 
     loop {
         if app.dirty {
-            let _ = tui
-                .terminal
-                .draw(|f| tsumugi_tui::ui::render(f, &app));
+            let _ = tui.terminal.draw(|f| tsumugi_tui::ui::render(f, &app));
             app.dirty = false;
         }
         tokio::select! {
             biased;
-            _ = &mut sigint => app.quit_requested = true,
-            _ = sigterm.recv() => app.quit_requested = true,
             ev = events.next() => {
                 match ev {
                     Some(Ok(CEvent::Key(k))) => {
                         let action = keys::map(k);
-                        app.reduce(UiEvent::Key(action));
+                        handle_key_action(action, &client, &mut app, &opts, &ui_tx);
                         if action == keys::KeyAction::Quit && app.quit_requested {
                             break;
                         }
@@ -231,9 +259,6 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
             ev = events_rx.recv() => {
                 match ev {
                     Some(ClientEvent::SessionEvent(env)) => {
-                        if !started && matches!(env.event.event_type.as_str(), "session.started") {
-                            started = true;
-                        }
                         app.reduce(UiEvent::SessionEvent(env));
                     }
                     Some(ClientEvent::OperationEvent(v)) => {
@@ -258,17 +283,21 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
                     break;
                 }
             }
-            res = &mut sources_rx => {
+            Some(res) = sources_rx.recv() => {
                 match res {
-                    Ok(Ok(value)) => {
+                    Ok(value) => {
                         if let Ok(list) =
                             serde_json::from_value::<tsumugi_tui::rpc::dto::SourcesListResult>(value)
                         {
                             app.reduce(UiEvent::Sources(list.sources));
                         }
                     }
-                    Ok(Err(e)) => eprintln!("tsumugi-tui: sources.list failed: {e}"),
-                    Err(_) => {}
+                    Err(e) => eprintln!("tsumugi-tui: sources.list failed: {e}"),
+                }
+            }
+            ev = ui_rx.recv() => {
+                if let Some(ev) = ev {
+                    app.reduce(ev);
                 }
             }
             _ = tick.tick() => {
@@ -282,8 +311,7 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
         }
     }
 
-    let exit_code = shutdown_sequence(&mut worker, &client, &mut app).await;
-    drop(reader_handle);
+    let exit_code = shutdown_sequence(&mut worker.child, client, &mut app).await;
     exit_code
 }
 
@@ -295,10 +323,112 @@ fn now_seconds() -> f64 {
         .as_secs_f64()
 }
 
+fn handle_key_action(
+    action: keys::KeyAction,
+    client: &tsumugi_tui::rpc::client::RpcClient,
+    app: &mut AppState,
+    opts: &CliOptions,
+    ui_tx: &tokio::sync::mpsc::Sender<UiEvent>,
+) {
+    use keys::KeyAction as K;
+    app.reduce(UiEvent::Key(action));
+    match action {
+        K::Start => {
+            if app.session_id.is_none() && app.phase == tsumugi_tui::app::SessionPhase::Idle {
+                let config = build_config(opts);
+                let params = serde_json::json!({"config": config});
+                let client = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    match client
+                        .request("session.start", params, SHUTDOWN_RPC_TIMEOUT)
+                        .await
+                    {
+                        Ok(v) => {
+                            let session_id = v
+                                .get("sessionId")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            tx.send(UiEvent::SessionStarted {
+                                session_id,
+                                config: Some(config),
+                                wall: None,
+                            })
+                            .await
+                            .ok();
+                        }
+                        Err(e) => {
+                            eprintln!("tsumugi-tui: session.start failed: {e}");
+                        }
+                    }
+                });
+            }
+        }
+        K::Stop => {
+            if let Some(session_id) = app.session_id.clone() {
+                if app.phase == tsumugi_tui::app::SessionPhase::Running {
+                    let client = client.clone();
+                    tokio::spawn(async move {
+                        let _ = client
+                            .request(
+                                "session.stop",
+                                serde_json::json!({"sessionId": session_id}),
+                                SHUTDOWN_RPC_TIMEOUT,
+                            )
+                            .await;
+                    });
+                }
+            }
+        }
+        K::Export => {
+            if let Some(session_id) = app.session_id.clone() {
+                if app.export_result.is_none()
+                    && matches!(app.phase, tsumugi_tui::app::SessionPhase::Finished(_))
+                {
+                    let client = client.clone();
+                    let tx = ui_tx.clone();
+                    tokio::spawn(async move {
+                        let result = client
+                            .request(
+                                "session.export",
+                                serde_json::json!({"sessionId": session_id, "format": "md"}),
+                                QUERY_TIMEOUT,
+                            )
+                            .await;
+                        let view = match result {
+                            Ok(v) => tsumugi_tui::app::ExportResultView {
+                                path: v
+                                    .get("path")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(String::from),
+                                error: None,
+                                incomplete: v
+                                    .get("incomplete")
+                                    .and_then(serde_json::Value::as_bool)
+                                    .unwrap_or(false),
+                            },
+                            Err(e) => tsumugi_tui::app::ExportResultView {
+                                path: None,
+                                error: Some(e.to_string()),
+                                incomplete: false,
+                            },
+                        };
+                        tx.send(UiEvent::Export(view)).await.ok();
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn drain_events(events_rx: &mut tokio::sync::mpsc::Receiver<ClientEvent>, app: &mut AppState) {
     let start = std::time::Instant::now();
     let mut n = 0;
-    while n < RENDER_DRAIN_MAX_EVENTS && start.elapsed().as_millis() < RENDER_DRAIN_BUDGET_MS {
+    while n < RENDER_DRAIN_MAX_EVENTS
+        && start.elapsed().as_millis() < RENDER_DRAIN_BUDGET_MS as u128
+    {
         match events_rx.try_recv() {
             Ok(ClientEvent::SessionEvent(env)) => app.reduce(UiEvent::SessionEvent(env)),
             Ok(_) => {}
@@ -310,8 +440,8 @@ fn drain_events(events_rx: &mut tokio::sync::mpsc::Receiver<ClientEvent>, app: &
 }
 
 async fn shutdown_sequence(
-    worker: &mut tsumugi_tui::worker::WorkerProcess,
-    client: &tsumugi_tui::rpc::client::RpcClient,
+    child: &mut tokio::process::Child,
+    client: tsumugi_tui::rpc::client::RpcClient,
     app: &mut AppState,
 ) -> Result<(), ExitCode> {
     if let Some(session_id) = app.session_id.clone() {
@@ -327,7 +457,7 @@ async fn shutdown_sequence(
                 Ok(_) => {
                     let _ = tokio::time::timeout(ENDED_WAIT, wait_for_ended(app)).await;
                 }
-                Err(ClientError::Timeout) | Err(ClientError::Closed) | Err(ClientError::Rpc(_)) => {
+                Err(ClientError::Timeout | ClientError::Closed | ClientError::Rpc(_)) => {
                     eprintln!("tsumugi-tui: session.stop failed; terminating worker");
                 }
                 Err(e) => eprintln!("tsumugi-tui: session.stop failed: {e}"),
@@ -335,9 +465,14 @@ async fn shutdown_sequence(
         }
     }
     let _ = client
-        .request("worker.shutdown", serde_json::json!({}), SHUTDOWN_RPC_TIMEOUT)
+        .request(
+            "worker.shutdown",
+            serde_json::json!({}),
+            SHUTDOWN_RPC_TIMEOUT,
+        )
         .await;
-    let status = terminate_worker(&mut worker.child, &mut worker.stdin).await;
+    drop(client);
+    let status = terminate_worker(child).await;
     match status {
         Some(s) if s.success() => Ok(()),
         Some(s) => {
@@ -352,7 +487,10 @@ async fn shutdown_sequence(
 }
 
 async fn wait_for_ended(app: &mut AppState) {
-    while !matches!(app.phase, SessionPhase::Finished(_)) {
+    loop {
+        if matches!(app.phase, SessionPhase::Finished(_)) {
+            return;
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }

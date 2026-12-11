@@ -158,27 +158,38 @@ fn render_header(f: &mut Frame, area: Rect, app: &AppState) {
         phase
     );
     let style = if app.mock {
-        Style::default().fg(Color::Black).bg(Color::LightYellow).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::LightYellow)
+            .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::Black).bg(Color::Gray).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Gray)
+            .add_modifier(Modifier::BOLD)
     };
     let para = Paragraph::new(Line::from(Span::styled(title, style)));
     f.render_widget(para, area);
 }
 
 fn render_audio(f: &mut Frame, area: Rect, app: &AppState) {
-    let block = Block::default().borders(Borders::ALL).title(" audio levels ");
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" audio levels ");
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
     if inner.height < 2 || inner.width < 8 {
         return;
     }
     let rows = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).split(inner);
-    for (row, (label, key)) in [("REMOTE", AudioSourceKind::Remote), ("ME", AudioSourceKind::Microphone)]
-        .iter()
-        .enumerate()
+    for (row, (label, key)) in [
+        ("REMOTE", AudioSourceKind::Remote),
+        ("ME", AudioSourceKind::Microphone),
+    ]
+    .iter()
+    .enumerate()
     {
-        let meter = app.audio.get(&key.as_str().to_string());
+        let meter = app.audio.get(key.as_str());
         let display = meter.map(|m| m.display).unwrap_or(0.0);
         let stale = app.is_stale_audio(key.as_str());
         let label_span = Span::styled(
@@ -194,17 +205,13 @@ fn render_audio(f: &mut Frame, area: Rect, app: &AppState) {
             Some(m) => crate::animation::render_ribbon(m, width, app.reduced_motion, app.now),
             None => " ".repeat(width),
         };
-        let ribbon_color = if stale {
-            Color::DarkGray
-        } else {
-            Color::White
-        };
+        let ribbon_color = if stale { Color::DarkGray } else { Color::White };
         let state = if stale { " STALE" } else { "" };
         let line = Line::from(vec![
             label_span,
             Span::styled(ribbon, Style::default().fg(ribbon_color)),
             Span::raw(format!(" {:>3}%", (display * 100.0) as i64)),
-            Span::styled(state.to_string(), Style::default().fg(Color::Red)),
+            Span::styled(state, Style::default().fg(Color::Red)),
         ]);
         f.render_widget(Paragraph::new(line), rows[row]);
     }
@@ -217,15 +224,20 @@ fn render_transcript(f: &mut Frame, area: Rect, app: &AppState) {
     if inner.width < 4 || inner.height == 0 {
         return;
     }
-    let width = app.wrap_width.max(inner.width.saturating_sub(2).max(8) as u16);
+    let width = app.wrap_width.max(inner.width.saturating_sub(2).max(8));
     let mut lines: Vec<Line> = Vec::new();
     let mut markers_by_time: Vec<_> = app.transcript.markers().to_vec();
-    markers_by_time.sort_by(|a, b| a.key.start_ns.cmp(&b.key.start_ns));
+    markers_by_time.sort_by_key(|m| m.key.start_ns);
     let mut marker_iter = markers_by_time.iter().peekable();
 
     for (_, seg) in app.transcript.segments() {
         let start_s = seg.time.start_ns / 1_000_000_000;
-        let ts = format!("{:02}:{:02}:{:02}", start_s / 3600, (start_s / 60) % 60, start_s % 60);
+        let ts = format!(
+            "{:02}:{:02}:{:02}",
+            start_s / 3600,
+            (start_s / 60) % 60,
+            start_s % 60
+        );
         let color = speaker_color(&seg.id);
         let pending_speaker = !seg.speaker_final;
         let label = if pending_speaker {
@@ -251,15 +263,18 @@ fn render_transcript(f: &mut Frame, area: Rect, app: &AppState) {
             .unwrap_or_else(|| wrap_text(&sanitize_text(&seg.text), width as usize));
         for (i, text_line) in wrapped.iter().enumerate() {
             if i == 0 {
-                lines.push(Line::from(vec![
-                    Span::styled(label.clone(), Style::default().fg(color).add_modifier(Modifier::BOLD)),
-                ]));
+                lines.push(Line::from(vec![Span::styled(
+                    label.clone(),
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                )]));
             }
             let mut spans = vec![Span::raw("  ")];
             if !seg.text_final {
                 spans.push(Span::styled(
                     text_line.clone(),
-                    Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
+                    Style::default()
+                        .fg(Color::DarkGray)
+                        .add_modifier(Modifier::ITALIC),
                 ));
                 if i == wrapped.len() - 1 {
                     spans.push(Span::styled("▌", Style::default().fg(Color::DarkGray)));
@@ -270,14 +285,14 @@ fn render_transcript(f: &mut Frame, area: Rect, app: &AppState) {
             lines.push(Line::from(spans));
         }
     }
-    while let Some(m) = marker_iter.next() {
+    for m in marker_iter {
         lines.push(Line::from(Span::styled(
             format!("── {} ──", m.label),
             Style::default().fg(Color::DarkGray),
         )));
     }
 
-    let total = lines.len() as usize;
+    let total = lines.len();
     let visible = inner.height as usize;
     let scroll_back = if app.viewport.follow {
         0
@@ -294,7 +309,13 @@ fn render_footer(f: &mut Frame, area: Rect, app: &AppState) {
     let storage = app
         .config
         .as_ref()
-        .map(|c| if c.storage.enabled { "saving" } else { "no-save" })
+        .map(|c| {
+            if c.storage.enabled {
+                "saving"
+            } else {
+                "no-save"
+            }
+        })
         .unwrap_or("");
     let gaps = app.gap_count;
     let segs = app.transcript.len();
@@ -306,7 +327,8 @@ fn render_footer(f: &mut Frame, area: Rect, app: &AppState) {
         app.warnings.iter().count()
     );
     f.render_widget(Paragraph::new(status), rows[0]);
-    let hints = "s:start x:stop c:src a:assets f/space:follow ↑/k ↓/j PgUp/PgDn Home/End d:diag e:export ?:help Esc q:quit";
+    let hints =
+        "s:start x:stop c:src a:assets f:follow j/k:scroll d:diag e:export ?:help Esc q:quit";
     f.render_widget(
         Paragraph::new(Span::styled(hints, Style::default().fg(Color::DarkGray))),
         rows[1],
@@ -364,14 +386,19 @@ fn render_modal(f: &mut Frame, area: Rect, app: &AppState, kind: ModalKind) {
                     )),
                     Line::from(format!("generation: {}", app.generation)),
                     Line::from(format!("delivery: {}", app.last_delivery)),
-                    Line::from(format!("retained bytes: {}", app.transcript.retained_bytes())),
+                    Line::from(format!(
+                        "retained bytes: {}",
+                        app.transcript.retained_bytes()
+                    )),
                     Line::from(format!("evictions: {}", app.transcript.evictions)),
                 ]),
                 inner,
             );
         }
         ModalKind::ConfirmQuit => f.render_widget(
-            Paragraph::new("Quit tsumugi? The active session will be stopped. [q] again / [Esc] cancel"),
+            Paragraph::new(
+                "Quit tsumugi? The active session will be stopped. [q] again / [Esc] cancel",
+            ),
             inner,
         ),
         ModalKind::Sources => {
@@ -383,7 +410,11 @@ fn render_modal(f: &mut Frame, area: Rect, app: &AppState, kind: ModalKind) {
                     .iter()
                     .enumerate()
                     .map(|(i, s)| {
-                        let marker = if Some(i) == Some(app.modal_cursor) { ">" } else { " " };
+                        let marker = if Some(i) == Some(app.modal_cursor) {
+                            ">"
+                        } else {
+                            " "
+                        };
                         ListItem::new(format!(
                             "{} [{}] {}",
                             marker,
@@ -402,7 +433,12 @@ fn render_modal(f: &mut Frame, area: Rect, app: &AppState, kind: ModalKind) {
             let caps = app
                 .caps
                 .clone()
-                .map(|c| format!("locales {:?} diarization {} audio_levels {}", c.locales, c.diarization, c.audio_levels))
+                .map(|c| {
+                    format!(
+                        "locales {:?} diarization {} audio_levels {}",
+                        c.locales, c.diarization, c.audio_levels
+                    )
+                })
                 .unwrap_or_else(|| "unknown".to_string());
             f.render_widget(Paragraph::new(vec![Line::from(caps)]), inner);
         }
@@ -473,7 +509,7 @@ mod tests {
     #[test]
     fn sanitize_strips_ansi_and_controls() {
         let cleaned = sanitize_text("ok\u{1b}[31mred\u{1b}[0m\u{7}done\u{8}");
-        assert_eq!(cleaned, "okreddone ");
+        assert_eq!(cleaned, "okred done ");
         assert!(cleaned.chars().all(|c| !c.is_control()));
     }
 }

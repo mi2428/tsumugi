@@ -2,9 +2,7 @@
 //! pending (32), timeouts per call, reader/writer/stderr tasks, telemetry as a
 //! latest-value watch slot.
 
-use crate::rpc::dto::{
-    Incoming, RpcError, SessionEventEnvelope, TelemetryAudio, TelemetryMetrics,
-};
+use crate::rpc::dto::{Incoming, RpcError, SessionEventEnvelope, TelemetryAudio, TelemetryMetrics};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,7 +69,15 @@ pub struct RpcClient {
 }
 
 impl RpcClient {
-    pub fn spawn<R, W>(reader: R, writer: W) -> (RpcClient, mpsc::Receiver<ClientEvent>, watch::Receiver<TelemetrySlot>, JoinHandle<()>)
+    pub fn spawn<R, W>(
+        reader: R,
+        writer: W,
+    ) -> (
+        RpcClient,
+        mpsc::Receiver<ClientEvent>,
+        watch::Receiver<TelemetrySlot>,
+        JoinHandle<()>,
+    )
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
@@ -88,16 +94,14 @@ impl RpcClient {
         });
         let reader_handle = tokio::spawn(reader_task(reader, inner.clone()));
         let _writer_handle = tokio::spawn(writer_task(writer, request_rx));
-        (
-            RpcClient { inner },
-            events_rx,
-            telemetry_rx,
-            reader_handle,
-        )
+        (RpcClient { inner }, events_rx, telemetry_rx, reader_handle)
     }
 
     fn next_id(&self) -> String {
-        self.inner.next_id.fetch_add(1, Ordering::Relaxed).to_string()
+        self.inner
+            .next_id
+            .fetch_add(1, Ordering::Relaxed)
+            .to_string()
     }
 
     pub async fn request(
@@ -108,8 +112,8 @@ impl RpcClient {
     ) -> Result<Value, ClientError> {
         let id = self.next_id();
         let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        let bytes = crate::rpc::framing::encode_frame(&frame)
-            .map_err(|_| ClientError::Serialize)?;
+        let bytes =
+            crate::rpc::framing::encode_frame(&frame).map_err(|_| ClientError::Serialize)?;
 
         let (tx, rx) = oneshot::channel();
         {
@@ -138,8 +142,7 @@ impl RpcClient {
     /// requests are rejected per spec 4.1.
     #[allow(dead_code)]
     pub async fn send_raw(&self, frame: &Value) -> Result<(), ClientError> {
-        let bytes = crate::rpc::framing::encode_frame(frame)
-            .map_err(|_| ClientError::Serialize)?;
+        let bytes = crate::rpc::framing::encode_frame(frame).map_err(|_| ClientError::Serialize)?;
         self.inner
             .request_tx
             .send(bytes)
@@ -173,7 +176,10 @@ fn dispatch_line(inner: &Arc<ClientInner>, line: &str) {
     let v: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => {
-            eprintln!("tsumugi-tui: malformed frame ignored ({})", abbreviate(line));
+            eprintln!(
+                "tsumugi-tui: malformed frame ignored ({})",
+                abbreviate(line)
+            );
             return;
         }
     };
@@ -222,16 +228,20 @@ fn dispatch_notification(inner: &Arc<ClientInner>, method: &str, params: Value) 
         }
         "telemetry.audio" => {
             if let Ok(t) = serde_json::from_value::<TelemetryAudio>(params) {
-                let _ = inner.telemetry_tx.send_modify(|slot| slot.audio = Some(t));
+                inner.telemetry_tx.send_modify(|slot| slot.audio = Some(t));
             }
         }
         "telemetry.metrics" => {
             if let Ok(m) = serde_json::from_value::<TelemetryMetrics>(params) {
-                let _ = inner.telemetry_tx.send_modify(|slot| slot.metrics = Some(m));
+                inner
+                    .telemetry_tx
+                    .send_modify(|slot| slot.metrics = Some(m));
             }
         }
         "operation.event" => {
-            let _ = inner.events_tx.try_send(ClientEvent::OperationEvent(params));
+            let _ = inner
+                .events_tx
+                .try_send(ClientEvent::OperationEvent(params));
         }
         other => {
             let _ = inner.events_tx.try_send(ClientEvent::UnknownNotification {
@@ -242,7 +252,10 @@ fn dispatch_notification(inner: &Arc<ClientInner>, method: &str, params: Value) 
     }
 }
 
-async fn writer_task<W: AsyncWrite + Unpin>(mut writer: W, mut request_rx: mpsc::Receiver<Vec<u8>>) {
+async fn writer_task<W: AsyncWrite + Unpin>(
+    mut writer: W,
+    mut request_rx: mpsc::Receiver<Vec<u8>>,
+) {
     use tokio::io::AsyncWriteExt;
     while let Some(bytes) = request_rx.recv().await {
         if writer.write_all(&bytes).await.is_err() {

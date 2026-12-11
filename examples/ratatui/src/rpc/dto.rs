@@ -208,7 +208,7 @@ pub enum SpeakerKind {
 #[serde(rename_all = "camelCase")]
 pub struct SpeakerAttribution {
     pub kind: SpeakerKind,
-    #[serde(default)]
+    #[serde(rename = "speakerIDs", default)]
     pub speaker_ids: Vec<String>,
     #[serde(default)]
     pub confidence: Option<f64>,
@@ -237,8 +237,10 @@ pub struct TimedToken {
 pub struct TranscriptSegment {
     pub id: String,
     pub revision: i64,
+    #[serde(rename = "sessionID")]
     pub session_id: String,
     pub source: AudioSourceKind,
+    #[serde(rename = "streamID")]
     pub stream_id: String,
     #[serde(default)]
     pub stream_epoch: i64,
@@ -320,6 +322,7 @@ pub struct SessionEventEnvelope {
 pub struct CoreEvent {
     #[serde(rename = "schemaVersion", default = "default_schema_version")]
     pub schema_version: i64,
+    #[serde(rename = "sessionID")]
     pub session_id: String,
     #[serde(default = "default_zero")]
     pub sequence: i64,
@@ -662,7 +665,9 @@ impl Incoming {
                 Some(id) => Incoming::Response {
                     id,
                     result: v.get("result").cloned(),
-                    error: v.get("error").and_then(|e| serde_json::from_value(e.clone()).ok()),
+                    error: v
+                        .get("error")
+                        .and_then(|e| serde_json::from_value(e.clone()).ok()),
                 },
                 None => Incoming::Malformed("response id is not a string".to_string()),
             },

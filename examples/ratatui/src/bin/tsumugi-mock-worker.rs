@@ -47,16 +47,18 @@ fn parse_args() -> MockArgs {
     MockArgs { seed, speed }
 }
 
-fn now_ms() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-}
-
 fn emit(out: &mut impl Write, frame: &Value) -> std::io::Result<()> {
     let mut line = serde_json::to_string(frame)?;
     line.push('\n');
+    if let Ok(path) = std::env::var("TS_MOCK_TRACE") {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
     out.write_all(line.as_bytes())?;
     out.flush()
 }
@@ -185,7 +187,7 @@ fn main() -> std::process::ExitCode {
     let mut out = stdout.lock();
     let (req_tx, req_rx) = mpsc::channel::<(Option<String>, String, Value)>();
 
-    let reader = std::thread::spawn(move || {
+    let _reader = std::thread::spawn(move || {
         let reader = BufReader::new(stdin.lock());
         for line in reader.lines() {
             let Ok(line) = line else { break };
@@ -300,7 +302,6 @@ fn main() -> std::process::ExitCode {
                     session_running = true;
                     session_seq = 0;
                     delivery = 0;
-                    session_done = false;
                     last_step = 0;
                     let _ = emit(
                         &mut out,
@@ -420,6 +421,10 @@ fn main() -> std::process::ExitCode {
             (None, _) => {}
         }
 
+        if shutdown {
+            break;
+        }
+
         if session_running {
             run_script(
                 &args,
@@ -438,14 +443,12 @@ fn main() -> std::process::ExitCode {
                 &mut out,
             );
         }
-
-        if shutdown {
-            break;
-        }
     }
 
     drop(req_rx);
-    let _ = reader.join();
+    // Do not join the reader thread: it blocks on stdin EOF, and the shutdown
+    // contract is to exit promptly on worker.shutdown. The thread dies with
+    // the process.
     std::process::ExitCode::SUCCESS
 }
 
@@ -507,7 +510,7 @@ fn run_script(
                 "source": "remote",
                 "streamID": STREAM_ID,
                 "epoch": 0,
-                "range": {"startNs": 7_000_000_000, "endNs": 7_800_000_000},
+                "range": {"startNs": 7_000_000_000i64, "endNs": 7_800_000_000i64},
                 "reason": "mock-gap",
                 "droppedFrames": 12
             })),

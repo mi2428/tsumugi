@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::time::Instant;
 
@@ -91,19 +91,15 @@ impl StderrCapture {
 
 pub async fn drain_stderr(stderr: ChildStderr, capture: Arc<StderrCapture>) {
     let mut lines = BufReader::new(stderr).lines();
-    loop {
-        match lines.next_line().await {
-            Ok(Some(line)) => capture.push(&line),
-            Ok(None) | Err(_) => break,
-        }
+    while let Ok(Some(line)) = lines.next_line().await {
+        capture.push(&line);
     }
 }
 
 /// The RPC-level shutdown (stop -> ended -> shutdown) must already be done
 /// before calling this, or pending session events are lost.
-pub async fn terminate_worker(child: &mut Child, stdin: &mut ChildStdin) -> Option<std::process::ExitStatus> {
+pub async fn terminate_worker(child: &mut Child) -> Option<std::process::ExitStatus> {
     let deadline = Instant::now() + SHUTDOWN_BUDGET;
-    let _ = stdin.shutdown().await;
     let graceful = tokio::time::timeout(GRACEFUL_WAIT, child.wait()).await;
     if let Ok(Ok(status)) = graceful {
         return Some(status);
@@ -142,7 +138,9 @@ mod tests {
         }
         let tail = capture.snapshot_tail();
         assert_eq!(tail.len(), STDERR_TAIL_LINES);
-        assert!(tail.iter().all(|l| l.chars().count() <= STDERR_LINE_TRUNCATE));
+        assert!(tail
+            .iter()
+            .all(|l| l.chars().count() <= STDERR_LINE_TRUNCATE));
         let (lines, bytes) = capture.totals();
         assert_eq!(lines, 100);
         assert!(bytes > 0);

@@ -82,7 +82,10 @@ const LOCALES: [&str; 2] = ["ja-JP", "en-US"];
 pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<CliOptions, CliError> {
     let argv: Vec<String> = args
         .into_iter()
-        .map(|a| a.into_string().map_err(|_| CliError("non-UTF-8 argument".to_string())))
+        .map(|a| {
+            a.into_string()
+                .map_err(|_| CliError("non-UTF-8 argument".to_string()))
+        })
         .collect::<Result<_, _>>()?;
     parse_str(&argv)
 }
@@ -93,6 +96,10 @@ fn parse_str(argv: &[String]) -> Result<CliOptions, CliError> {
     let mut source_count = 0;
     while i < argv.len() {
         let arg = &argv[i];
+        if i == 0 && !arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
         let need = |i: &mut usize, name: &str| -> Result<String, CliError> {
             *i += 1;
             argv.get(*i)

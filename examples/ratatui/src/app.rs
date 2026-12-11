@@ -135,9 +135,16 @@ pub struct AppState {
 
 #[derive(Debug, Clone)]
 pub enum UiEvent {
-    HandshakeOk { mock: bool, caps: Capabilities },
+    HandshakeOk {
+        mock: bool,
+        caps: Capabilities,
+    },
     HandshakeFailed(String),
-    SessionStarted { session_id: String, config: Option<SessionConfig>, wall: Option<String> },
+    SessionStarted {
+        session_id: String,
+        config: Option<SessionConfig>,
+        wall: Option<String>,
+    },
     SessionEvent(crate::rpc::dto::SessionEventEnvelope),
     Telemetry(TelemetryAudio),
     Metrics(TelemetryMetrics),
@@ -150,7 +157,10 @@ pub enum UiEvent {
     WorkerExited(i32),
     Key(crate::ui::keys::KeyAction),
     Tick(f64),
-    Resized { width: u16, height: u16 },
+    Resized {
+        width: u16,
+        height: u16,
+    },
 }
 
 impl AppState {
@@ -206,7 +216,11 @@ impl AppState {
                 self.conn = ConnState::Failed(reason);
                 self.dirty = true;
             }
-            UiEvent::SessionStarted { session_id, config, wall } => {
+            UiEvent::SessionStarted {
+                session_id,
+                config,
+                wall,
+            } => {
                 self.session_id = Some(session_id);
                 self.config = config;
                 self.session_start_wall = wall;
@@ -283,8 +297,12 @@ impl AppState {
             return;
         }
         if env.generation > self.generation {
-            self.needs_resync = true;
-            return;
+            if self.generation == 0 {
+                self.generation = env.generation;
+            } else {
+                self.needs_resync = true;
+                return;
+            }
         }
         if env.delivery_sequence <= self.last_delivery {
             return;
@@ -387,7 +405,7 @@ impl AppState {
     }
 
     fn advance_meters(&mut self, now: f64) {
-        for (_, m) in self.audio.iter_mut() {
+        for m in self.audio.values_mut() {
             let before = (m.display * 1000.0) as i64;
             m.advance(now);
             let after = (m.display * 1000.0) as i64;
@@ -532,7 +550,11 @@ pub fn transcript_width(term_w: u16, _term_h: u16) -> u16 {
     term_w.saturating_sub(4).max(8)
 }
 
-pub fn wrapped_len(cache: &HashMap<(String, i64, u16), Vec<String>>, seg: &TranscriptSegment, width: u16) -> usize {
+pub fn wrapped_len(
+    cache: &HashMap<(String, i64, u16), Vec<String>>,
+    seg: &TranscriptSegment,
+    width: u16,
+) -> usize {
     cache
         .get(&(seg.id.clone(), seg.revision, width))
         .map(|l| l.len())

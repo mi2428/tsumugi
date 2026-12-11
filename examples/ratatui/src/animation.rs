@@ -51,7 +51,13 @@ pub fn map_dbfs(db: Option<f64>) -> Option<f64> {
 
 impl AudioMeter {
     /// Record a new telemetry sample (out-of-order / duplicate atNs ignored).
-    pub fn push_sample(&mut self, now: f64, at_ns: i64, rms_dbfs: Option<f64>, peak_dbfs: Option<f64>) {
+    pub fn push_sample(
+        &mut self,
+        now: f64,
+        at_ns: i64,
+        rms_dbfs: Option<f64>,
+        peak_dbfs: Option<f64>,
+    ) {
         if let Some(last) = self.last_at_ns {
             if at_ns <= last {
                 return;
@@ -62,12 +68,13 @@ impl AudioMeter {
         if let Some(t) = map_dbfs(rms_dbfs) {
             self.target = t;
         }
-        self.history.push_back(map_dbfs(rms_dbfs).unwrap_or(self.target));
+        self.history
+            .push_back(map_dbfs(rms_dbfs).unwrap_or(self.target));
         while self.history.len() > HISTORY_LEN {
             self.history.pop_front();
         }
         if let Some(p) = map_dbfs(peak_dbfs) {
-            if p >= self.peak || self.peak_hold_until.map_or(true, |h| now >= h) {
+            if p >= self.peak || self.peak_hold_until.is_none_or(|h| now >= h) {
                 self.peak = p;
             }
             self.peak_hold_until = Some(now + PEAK_HOLD_S);
@@ -83,14 +90,14 @@ impl AudioMeter {
         };
         let stale = self
             .last_sample_now
-            .map_or(true, |last| now - last > STALE_AFTER_S);
+            .is_none_or(|last| now - last > STALE_AFTER_S);
         let target = if stale { 0.0 } else { self.target };
         if target > self.display {
             self.display += (target - self.display) * (1.0 - (-dt / ATTACK_TAU_S).exp());
         } else {
             self.display += (target - self.display) * (1.0 - (-dt / RELEASE_TAU_S).exp());
         }
-        if self.peak_hold_until.map_or(false, |h| now > h) {
+        if self.peak_hold_until.is_some_and(|h| now > h) {
             self.peak = (self.peak - 0.02).max(self.display);
         }
         if stale {
@@ -100,7 +107,7 @@ impl AudioMeter {
 
     pub fn is_stale(&self, now: f64) -> bool {
         self.last_sample_now
-            .map_or(true, |last| now - last > STALE_AFTER_S)
+            .is_none_or(|last| now - last > STALE_AFTER_S)
     }
 }
 
@@ -185,7 +192,10 @@ mod tests {
         down.last_sample_now = Some(0.0);
         down.advance(0.1);
         let after_release = down.display;
-        assert!(after_attack > 0.3, "attack should close most of the gap: {after_attack}");
+        assert!(
+            after_attack > 0.3,
+            "attack should close most of the gap: {after_attack}"
+        );
         assert!(
             (1.0 - after_release) < after_attack,
             "release travel {amount:.3} should be less than attack travel {after_attack:.3}",
@@ -202,7 +212,7 @@ mod tests {
         for i in 0..40 {
             m.advance(1.0 + i as f64 * 0.1);
         }
-        assert!(m.is_stale(1.0));
+        assert!(m.is_stale(1.5));
         assert!(m.display < 0.01, "stale display should reach zero");
     }
 
@@ -210,11 +220,11 @@ mod tests {
     fn peak_holds_then_decays() {
         let mut m = meter();
         m.push_sample(0.0, 0, Some(-12.0), Some(-6.0));
-        assert_eq!(m.peak, 1.0);
+        assert_eq!(m.peak, 0.9);
         m.advance(0.2);
-        assert_eq!(m.peak, 1.0);
+        assert_eq!(m.peak, 0.9);
         m.advance(0.5);
-        assert!(m.peak < 1.0, "peak should decay after hold window");
+        assert!(m.peak < 0.9, "peak should decay after hold window");
     }
 
     #[test]

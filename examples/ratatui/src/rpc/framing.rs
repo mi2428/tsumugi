@@ -36,10 +36,7 @@ impl FrameReader {
     pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<String>, FramingError> {
         let mut out = Vec::new();
         self.buf.extend_from_slice(chunk);
-        loop {
-            let Some(idx) = self.buf.iter().position(|&b| b == b'\n') else {
-                break;
-            };
+        while let Some(idx) = self.buf.iter().position(|&b| b == b'\n') {
             let mut line: Vec<u8> = self.buf.drain(..=idx).collect();
             line.pop();
             if line.last() == Some(&b'\r') {
@@ -49,9 +46,7 @@ impl FrameReader {
                 self.buf.clear();
                 return Err(FramingError::FrameTooLarge);
             }
-            out.push(
-                String::from_utf8(line).map_err(|_| FramingError::InvalidUtf8)?,
-            );
+            out.push(String::from_utf8(line).map_err(|_| FramingError::InvalidUtf8)?);
         }
         if self.buf.len() > MAX_FRAME_BYTES {
             self.buf.clear();
@@ -67,8 +62,8 @@ impl FrameReader {
 }
 
 pub fn encode_frame<T: Serialize>(frame: &T) -> io::Result<Vec<u8>> {
-    let mut out = serde_json::to_vec(frame)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let mut out =
+        serde_json::to_vec(frame).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     out.push(b'\n');
     Ok(out)
 }
@@ -129,12 +124,18 @@ mod tests {
     #[test]
     fn rejects_invalid_utf8() {
         let mut fr = FrameReader::new();
-        assert!(matches!(fr.feed(&[0xff, 0x0a]), Err(FramingError::InvalidUtf8)));
+        assert!(matches!(
+            fr.feed(&[0xff, 0x0a]),
+            Err(FramingError::InvalidUtf8)
+        ));
     }
 
     #[test]
     fn encode_appends_lf() {
         let v = serde_json::json!({"jsonrpc":"2.0"});
-        assert_eq!(encode_frame(&v).unwrap(), b"{\"jsonrpc\":\"2.0\"}\n".to_vec());
+        assert_eq!(
+            encode_frame(&v).unwrap(),
+            b"{\"jsonrpc\":\"2.0\"}\n".to_vec()
+        );
     }
 }

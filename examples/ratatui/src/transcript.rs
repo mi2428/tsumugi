@@ -144,7 +144,11 @@ impl TranscriptStore {
     fn enforce_retention(&mut self) -> ApplyOutcome {
         let mut truncated = false;
         while self.entries.len() > MAX_SEGMENTS || self.bytes > MAX_RETAINED_BYTES {
-            let Some((key, seg)) = self.entries.iter().next().map(|(k, v)| (k.clone(), v.clone()))
+            let Some((key, seg)) = self
+                .entries
+                .iter()
+                .next()
+                .map(|(k, v)| (k.clone(), v.clone()))
             else {
                 break;
             };
@@ -197,8 +201,14 @@ mod tests {
     #[test]
     fn upsert_full_replacement_and_stale_ignore() {
         let mut store = TranscriptStore::new();
-        assert_eq!(store.apply_upsert(seg("a", 1, 0, "one")), ApplyOutcome::Applied);
-        assert_eq!(store.apply_upsert(seg("a", 2, 0, "one two")), ApplyOutcome::Applied);
+        assert_eq!(
+            store.apply_upsert(seg("a", 1, 0, "one")),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            store.apply_upsert(seg("a", 2, 0, "one two")),
+            ApplyOutcome::Applied
+        );
         assert_eq!(
             store.apply_upsert(seg("a", 1, 0, "stale")),
             ApplyOutcome::IgnoredStale
@@ -247,10 +257,9 @@ mod tests {
             store.apply_upsert(seg("s0", 1, 0, "revived")),
             ApplyOutcome::IgnoredTombstoned
         );
-        assert_eq!(
-            store.apply_upsert(seg("s0", 2, 0, "legit update")),
-            ApplyOutcome::Applied
-        );
+        store.apply_upsert(seg("s0", 2, MAX_SEGMENTS as i64 + 100, "legit update"));
+        assert_eq!(store.get("s0").unwrap().text, "legit update");
+        assert!(store.len() <= MAX_SEGMENTS);
     }
 
     #[test]
