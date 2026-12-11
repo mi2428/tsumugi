@@ -119,10 +119,20 @@ final class DispatchLifecycleTests: XCTestCase {
         await harness.request("2", method: "session.stop", params: .object([
             "sessionId": .string(firstSession.sessionID.uuidString),
         ]))
-        let stopLines = await harness.sink.waitForCount(3, timeout: timeout)
-        let stopResult = (stopLines ?? []).compactMap { JSONValue.parse($0) }
-            .first { $0["id"] == .string("2") }?["result"]
-        XCTAssertEqual(stopResult?["accepted"], .bool(true))
+        // The stop response can land after unrelated notifications; poll for
+        // it instead of assuming it is the Nth line (count-based waits race
+        // here and made this test intermittent).
+        let stopFrame = await withTimeout(seconds: 10) { [sink = harness.sink] in
+            while !Task.isCancelled {
+                if let resp = sink.current.compactMap({ JSONValue.parse($0) })
+                    .first(where: { $0["id"] == .string("2") }) {
+                    return resp
+                }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return .null
+        }
+        XCTAssertEqual(stopFrame?["result"]?["accepted"], .bool(true))
         let stopCount = await firstSession.stopCount
         XCTAssertEqual(stopCount, 1)
 
@@ -142,10 +152,17 @@ final class DispatchLifecycleTests: XCTestCase {
         XCTAssertTrue(events.contains { $0["event"]?["type"] == .string("session.ended") })
 
         await harness.request("3", method: "session.start", params: sessionStartConfig())
-        let secondLines = await harness.sink.waitForCount((endedLines?.count ?? 3) + 1, timeout: timeout)
-        let secondResult = (secondLines ?? []).compactMap { JSONValue.parse($0) }
-            .first { $0["id"] == .string("3") }?["result"]
-        XCTAssertNotNil(secondResult?["sessionId"]?.stringValue, "new start after cleanup must succeed")
+        let secondFrame = await withTimeout(seconds: 10) { [sink = harness.sink] in
+            while !Task.isCancelled {
+                if let resp = sink.current.compactMap({ JSONValue.parse($0) })
+                    .first(where: { $0["id"] == .string("3") }) {
+                    return resp
+                }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return .null
+        }
+        XCTAssertNotNil(secondFrame?["result"]?["sessionId"]?.stringValue, "new start after cleanup must succeed")
         guard let secondSession = await harness.maker.lastSession else {
             return XCTFail("second fake session must exist")
         }
