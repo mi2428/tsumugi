@@ -1,0 +1,335 @@
+// The session actor: state machine, event sequencing, snapshot/resync, and
+// lifecycle (SPEC 4, 9). Workers and pumps live in SessionRuntime /
+// SessionPumps and report back here; the actor serializes all event emission
+// and store mutation.
+
+import Foundation
+
+public struct SessionSubscription: Sendable {
+    public let snapshot: SessionSnapshot
+    public let replay: [SessionEvent]
+    public let events: AsyncStream<SessionEvent>
+}
+
+public actor Session {
+    public let sessionID: UUID
+
+    let configuration: SessionConfiguration
+    let components: SessionComponents
+    private(set) var state: SessionState = .idle
+    private var sequence: Int64 = 0
+    let hub = EventHub()
+    var assembler: TranscriptAssembler
+    let registry = SpeakerLabelRegistry()
+    var pipelines: [StreamPipelineBox] = []
+    var workerTasks: [Task<Void, Never>] = []
+    var pumpTasks: [Task<Void, Never>] = []
+    var runState = RunState()
+    var originNs: Int64 = 0
+    private var startedAt: Date?
+    private var gapCount = 0
+    private var lastMetrics = MetricsPayload(
+        queueDepth: nil, queueHighWater: nil, inputLevelDb: nil, asrLagNs: nil,
+        diarizationBacklogNs: nil, droppedFramesTotal: 0)
+    private var journalHealthy = true
+    var micActive = false
+    var diarizationDegraded = false
+    var diarizationActive = false
+    var actualSources: [AudioSourceInfo] = []
+    private var ended = false
+    var committedIntervals: [SpeakerInterval] = []
+    var committedWatermarkNs: Int64 = 0
+
+    public init(components: SessionComponents, configuration: SessionConfiguration) {
+        self.components = components
+        self.configuration = configuration
+        self.sessionID = configuration.sessionID
+        self.assembler = TranscriptAssembler(
+            sessionID: configuration.sessionID, locale: configuration.localeIdentifier,
+            speakersFinalByDefault: configuration.diarization == .off)
+    }
+
+    // MARK: - Lifecycle
+
+    /// Validate configuration, assets, and selection resolvability. Never
+    /// installs assets and never starts capture.
+    public func prepare() async throws {
+        guard state == .idle else {
+            throw TsumugiError(
+                code: .invalidConfiguration, message: "prepare() called in state \(state)")
+        }
+        state = .preparing
+        await emit(.stateChanged(.preparing, reason: .prepareRequested))
+        do {
+            try await validate()
+        } catch let error as TsumugiError {
+            state = .failed
+            await emit(
+                .error(
+                    ErrorPayload(
+                        code: error.code, message: error.message, fatal: true,
+                        source: error.source, underlying: error.underlying)))
+            await emit(.stateChanged(.failed, reason: .fatal))
+            hub.finishAll()
+            throw error
+        } catch {
+            state = .failed
+            await emit(
+                .error(
+                    ErrorPayload(
+                        code: .internalError, message: String(describing: error), fatal: true,
+                        source: nil, underlying: nil)))
+            await emit(.stateChanged(.failed, reason: .fatal))
+            hub.finishAll()
+            throw error
+        }
+    }
+
+    private func validate() async throws {
+        let support = await components.speech.support()
+        func normalized(_ identifier: String) -> String {
+            identifier.lowercased().replacingOccurrences(of: "_", with: "-")
+        }
+        let requested = normalized(configuration.localeIdentifier)
+        guard
+            let match = support.locales.first(where: { normalized($0.identifier) == requested })
+        else {
+            throw TsumugiError(
+                code: .localeUnsupported,
+                message:
+                    "locale \(configuration.localeIdentifier) is not supported; supported: \(support.locales.map(\.identifier))"
+            )
+        }
+        guard match.assetsInstalled else {
+            throw TsumugiError(
+                code: .assetsMissing,
+                message:
+                    "speech assets for \(configuration.localeIdentifier) are not installed; call the install API first"
+            )
+        }
+        if configuration.diarization == .streaming {
+            guard let diarization = components.diarization else {
+                throw TsumugiError(
+                    code: .invalidConfiguration,
+                    message: "diarization mode .streaming requires a diarization backend")
+            }
+            let status = await diarization.status()
+            if !status.installed {
+                if configuration.requireDiarization {
+                    throw TsumugiError(
+                        code: .assetsMissing,
+                        message:
+                            "diarization assets are not installed and requireDiarization is set")
+                }
+                diarizationDegraded = true
+            }
+        }
+        if case .file(let url) = configuration.remote {
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw TsumugiError(
+                    code: .invalidConfiguration, message: "input file not found: \(url.path)")
+            }
+        }
+        if configuration.microphoneDeviceUID != nil {
+            guard components.micCapture != nil else {
+                throw TsumugiError(
+                    code: .invalidConfiguration,
+                    message: "microphone requested but no mic capture adapter is configured")
+            }
+        }
+    }
+
+    public func start() async throws {
+        guard state == .preparing else {
+            throw TsumugiError(
+                code: state == .idle ? .sessionNotRunning : .sessionAlreadyStarted,
+                message: "start() requires prepare(); state is \(state)")
+        }
+        originNs = components.clock.monotonicNs()
+        startedAt = Date()
+        await emit(
+            .sessionStarted(
+                SessionStartedPayload(
+                    configuration: configuration, actualSources: actualSources,
+                    startWallTime: startedAt!)))
+
+        do {
+            try await openPipelines()
+        } catch {
+            await fail(with: error)
+            throw error
+        }
+        state = .running
+        await emit(.stateChanged(.running, reason: .startRequested))
+    }
+
+    public func stop() async {
+        guard state == .running || state == .preparing else { return }
+        state = .stopping
+        await emit(.stateChanged(.stopping, reason: .stopRequested))
+        await teardown(reason: .consumerStop, incomplete: false)
+        state = .finished
+        await emit(.stateChanged(.finished, reason: .finished))
+        hub.finishAll()
+    }
+
+    // MARK: - Subscription
+
+    /// Atomic snapshot + replay + live stream. `resumeAfter` replays retained
+    /// durable events with a greater sequence; events older than the
+    /// retention horizon are represented by the snapshot instead.
+    public func subscribe(
+        resumeAfter: Int64? = nil, policy: SubscriptionPolicy = SubscriptionPolicy()
+    ) -> SessionSubscription {
+        let (replay, stream, _) = hub.resync(
+            sessionID: sessionID, resumeAfter: resumeAfter, policy: policy)
+        return SessionSubscription(
+            snapshot: makeSnapshot(), replay: replay, events: stream)
+    }
+
+    public func snapshot() -> SessionSnapshot {
+        makeSnapshot()
+    }
+
+    private func makeSnapshot() -> SessionSnapshot {
+        SessionSnapshot(
+            sessionID: sessionID, state: state, configuration: configuration,
+            lastSequence: sequence, finalSegments: assembler.finals,
+            volatileSegments: Array(assembler.volatiles.values), sources: actualSources,
+            micActive: micActive, diarizationActive: diarizationActive,
+            diarizationDegraded: diarizationDegraded, gapCount: gapCount,
+            droppedFramesTotal: lastMetrics.droppedFramesTotal, startedAt: startedAt,
+            incomplete: ended)
+    }
+
+    // MARK: - Event emission (async; workers/pumps call via actor)
+
+    func emit(_ payload: SessionEvent.Payload) async {
+        sequence += 1
+        let event = SessionEvent(sessionID: sessionID, sequence: sequence, payload: payload)
+        if journalHealthy, let journal = components.journal, shouldJournal(event) {
+            do {
+                try await journal.append(event)
+            } catch {
+                journalHealthy = false
+                hub.publish(event, sessionID: sessionID)
+                await fail(
+                    with: TsumugiError(
+                        code: .storageFailed,
+                        message: "journal append failed; stopping session per storage policy",
+                        fatal: true, underlying: String(describing: error)))
+                return
+            }
+        }
+        hub.publish(event, sessionID: sessionID)
+    }
+
+    private func shouldJournal(_ event: SessionEvent) -> Bool {
+        switch event.payload {
+        case .metrics:
+            return false
+        case .segmentUpsert(let segment):
+            return segment.textFinal || configuration.storage.persistPartials
+        default:
+            return true
+        }
+    }
+
+    func reportGap(
+        source: AudioSourceKind, streamID: UUID, epoch: Int, range: TimeSpan, reason: String,
+        droppedFrames: Int
+    ) async {
+        gapCount += 1
+        await emit(
+            .audioGap(
+                AudioGapPayload(
+                    source: source, streamID: streamID, epoch: epoch, range: range,
+                    reason: reason, droppedFrames: droppedFrames)))
+    }
+
+    func reportMetrics(_ metrics: MetricsPayload) async {
+        lastMetrics = metrics
+        await emit(.metrics(metrics))
+    }
+
+    func reportWorkerError(source: AudioSourceKind, error: Error) async {
+        await emit(
+            .warning(
+                WarningPayload(
+                    code: TsumugiWarningCode.sourceLost, message: "worker error: \(error)",
+                    source: source, recoverable: true)))
+    }
+
+    func diarizationFailed(source: AudioSourceKind, reason: String) async {
+        guard !diarizationDegraded || configuration.requireDiarization else { return }
+        let alreadyDegraded = diarizationDegraded
+        diarizationDegraded = true
+        diarizationActive = false
+        if alreadyDegraded { return }
+        await emit(
+            .warning(
+                WarningPayload(
+                    code: TsumugiWarningCode.diarizationDegraded,
+                    message: "diarization stopped; continuing with remote labels: \(reason)",
+                    source: source, recoverable: !configuration.requireDiarization)))
+        if configuration.requireDiarization {
+            await fail(
+                with: TsumugiError(
+                    code: .diarizationFailed, message: reason, fatal: true, source: source))
+        }
+    }
+
+    func fail(with error: Error) async {
+        let tsumugiError =
+            error as? TsumugiError
+            ?? TsumugiError(code: .internalError, message: String(describing: error), fatal: true)
+        state = .failed
+        await emit(
+            .error(
+                ErrorPayload(
+                    code: tsumugiError.code, message: tsumugiError.message, fatal: true,
+                    source: tsumugiError.source, underlying: tsumugiError.underlying)))
+        await teardown(reason: .fatal, incomplete: true)
+        await emit(.stateChanged(.failed, reason: .fatal))
+        hub.finishAll()
+    }
+
+    private func teardown(reason: EndReason, incomplete: Bool) async {
+        guard !ended else { return }
+        ended = incomplete
+        runState.beginDrain()
+        for task in workerTasks { task.cancel() }
+        for box in pipelines { await box.pipeline.capture.stop() }
+        // Pump tasks are NOT cancelled: they drain their streams (final
+        // diarization updates arrive via stream.finish during the worker
+        // drain) and end on their own; the withTimeout guards below bound
+        // pathological cases.
+        for task in workerTasks { _ = await withTimeout(seconds: 5) { await task.value } }
+        for task in pumpTasks { _ = await withTimeout(seconds: 8) { await task.value } }
+        if let journal = components.journal, journalHealthy {
+            try? await journal.flush()
+            try? await journal.close()
+        }
+        let info = SessionEndedPayload(
+            reason: reason,
+            durationNs: components.clock.monotonicNs() - originNs,
+            finalSegmentCount: assembler.finals.count, gapCount: gapCount,
+            incomplete: incomplete, detail: nil)
+        await emit(.sessionEnded(info))
+    }
+}
+
+func withTimeout<T: Sendable>(
+    seconds: Double, _ operation: @escaping @Sendable () async -> T
+) async -> T? {
+    await withTaskGroup(of: T?.self) { group in
+        group.addTask { await operation() }
+        group.addTask {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            return nil
+        }
+        let first = await group.next() ?? nil
+        group.cancelAll()
+        return first
+    }
+}

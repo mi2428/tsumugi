@@ -1,0 +1,199 @@
+// Partial/final transcript assembler (SPEC 7.2). Reference type owned by the
+// session actor: apply() updates the internal transcript state AND returns
+// the ops to broadcast. Finals are immutable once written; only speaker
+// attribution may revise them later (revision bump, text untouched).
+
+import Foundation
+
+public enum AssemblerOp: Equatable, Sendable {
+    case upsert(TranscriptSegment)
+    case remove(segmentID: UUID, revision: Int64, source: AudioSourceKind)
+}
+
+struct AssemblerKey: Hashable, Sendable {
+    var source: AudioSourceKind
+    var streamID: UUID
+    var epoch: Int
+}
+
+public final class TranscriptAssembler {
+    public let sessionID: UUID
+    public let locale: String
+    /// Oldest volatile segments are removed once a stream exceeds this.
+    public let maxVolatilesPerStream: Int
+    /// Retention cap for finals kept in memory; the journal keeps history.
+    public let retentionLimit: Int
+    /// With diarization off, remote/self default labels are final on arrival
+    /// (SPEC 8.2); with it on, attribution waits for the watermark.
+    public let speakersFinalByDefault: Bool
+    public private(set) var finals: [TranscriptSegment] = []
+    public private(set) var volatiles: [UUID: TranscriptSegment] = [:]
+
+    public init(
+        sessionID: UUID, locale: String, maxVolatilesPerStream: Int = 8, retentionLimit: Int = 2000,
+        speakersFinalByDefault: Bool = true
+    ) {
+        self.sessionID = sessionID
+        self.locale = locale
+        self.maxVolatilesPerStream = maxVolatilesPerStream
+        self.retentionLimit = retentionLimit
+        self.speakersFinalByDefault = speakersFinalByDefault
+    }
+
+    public var allSegments: [TranscriptSegment] {
+        finals + Array(volatiles.values)
+    }
+
+    /// Apply one recognizer result; returns the mutations to broadcast.
+    /// Duplicate delivery of the same final (same range + text) is a no-op.
+    @discardableResult
+    public func apply(_ result: ASRResult) -> [AssemblerOp] {
+        guard !result.text.isEmpty || result.isFinal else { return [] }
+        return result.isFinal ? applyFinal(result) : applyVolatile(result)
+    }
+
+    /// Attach (or update) speaker attribution without touching text. Bumps
+    /// the revision; nil when the segment is unknown or nothing changed.
+    public func applySpeaker(
+        segmentID: UUID, speaker: SpeakerAttribution, speakerFinal: Bool
+    ) -> AssemblerOp? {
+        if let idx = volatiles.index(forKey: segmentID) {
+            var updated = volatiles.values[idx]
+            guard speaker != updated.speaker || speakerFinal != updated.speakerFinal else {
+                return nil
+            }
+            updated.revision += 1
+            updated.speaker = speaker
+            updated.speakerFinal = speakerFinal
+            volatiles.updateValue(updated, forKey: segmentID)
+            return .upsert(updated)
+        }
+        if let idx = finals.firstIndex(where: { $0.id == segmentID }) {
+            var updated = finals[idx]
+            guard speaker != updated.speaker || speakerFinal != updated.speakerFinal else {
+                return nil
+            }
+            updated.revision += 1
+            updated.speaker = speaker
+            updated.speakerFinal = speakerFinal
+            finals[idx] = updated
+            return .upsert(updated)
+        }
+        return nil
+    }
+
+    private func applyFinal(_ result: ASRResult) -> [AssemblerOp] {
+        let key = AssemblerKey(
+            source: result.source, streamID: result.streamID, epoch: result.epoch)
+        let overlappingFinals = finals.filter {
+            keyFor($0) == key && $0.time.intersection(with: result.range) != nil
+        }
+        if overlappingFinals.contains(where: {
+            $0.time == result.range && $0.text == result.text
+        }) {
+            return []
+        }
+        if overlappingFinals.contains(where: { $0.time == result.range && $0.text != result.text })
+        {
+            // A finalized range re-recognized with different text would break
+            // the finals-never-rewritten contract; drop it.
+            return []
+        }
+        var ops: [AssemblerOp] = overlappingVolatiles(of: result).map {
+            volatiles[$0.id] = nil
+            return .remove(segmentID: $0.id, revision: $0.revision, source: $0.source)
+        }
+        let segment = TranscriptSegment(
+            sessionID: sessionID,
+            source: result.source,
+            streamID: result.streamID,
+            streamEpoch: result.epoch,
+            time: result.range,
+            locale: locale,
+            text: result.text,
+            words: result.tokens,
+            speaker: defaultSpeaker(for: result.source),
+            textFinal: true,
+            speakerFinal: speakersFinalByDefault
+        )
+        finals.append(segment)
+        if finals.count > retentionLimit {
+            finals.removeFirst(finals.count - retentionLimit)
+        }
+        ops.append(.upsert(segment))
+        return ops
+    }
+
+    private func applyVolatile(_ result: ASRResult) -> [AssemblerOp] {
+        let overlapping = overlappingVolatiles(of: result)
+        let overlapsFinal = finals.contains {
+            keyFor($0) == AssemblerKey(
+                source: result.source, streamID: result.streamID, epoch: result.epoch)
+                && $0.time.intersection(with: result.range) != nil
+        }
+        if overlapsFinal { return [] }
+
+        if overlapping.count == 1, let prior = overlapping.first,
+            prior.time.startNs == result.range.startNs
+        {
+            var updated = prior
+            updated.revision += 1
+            updated.time = result.range
+            updated.text = result.text
+            updated.words = result.tokens
+            volatiles[updated.id] = updated
+            return [.upsert(updated)]
+        }
+
+        var ops: [AssemblerOp] = overlapping.map {
+            volatiles[$0.id] = nil
+            return .remove(segmentID: $0.id, revision: $0.revision, source: $0.source)
+        }
+        let segment = TranscriptSegment(
+            sessionID: sessionID,
+            source: result.source,
+            streamID: result.streamID,
+            streamEpoch: result.epoch,
+            time: result.range,
+            locale: locale,
+            text: result.text,
+            words: result.tokens,
+            speaker: defaultSpeaker(for: result.source),
+            textFinal: false,
+            speakerFinal: false
+        )
+        volatiles[segment.id] = segment
+        ops.append(.upsert(segment))
+
+        let streamKey = keyFor(segment)
+        let streamVolatiles = volatiles.values.filter { keyFor($0) == streamKey }
+        if streamVolatiles.count > maxVolatilesPerStream,
+            let oldest = streamVolatiles.min(by: { $0.time.startNs < $1.time.startNs })
+        {
+            volatiles[oldest.id] = nil
+            ops.insert(
+                .remove(segmentID: oldest.id, revision: oldest.revision, source: oldest.source),
+                at: 0)
+        }
+        return ops
+    }
+
+    private func overlappingVolatiles(of result: ASRResult) -> [TranscriptSegment] {
+        volatiles.values.filter {
+            $0.source == result.source && $0.streamID == result.streamID
+                && $0.streamEpoch == result.epoch
+                && $0.time.intersection(with: result.range) != nil
+        }
+    }
+
+    private func keyFor(_ segment: TranscriptSegment) -> AssemblerKey {
+        AssemblerKey(source: segment.source, streamID: segment.streamID, epoch: segment.streamEpoch)
+    }
+
+    private func defaultSpeaker(for source: AudioSourceKind) -> SpeakerAttribution {
+        switch source {
+        case .microphone: return .selfDefault()
+        case .remote, .file: return .remoteDefault()
+        }
+    }
+}

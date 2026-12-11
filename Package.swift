@@ -1,0 +1,51 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(
+    name: "tsumugi",
+    platforms: [
+        .macOS(.v26)
+    ],
+    products: [
+        .library(name: "TsumugiCore", targets: ["TsumugiCore"]),
+        .library(name: "TsumugiNative", targets: ["TsumugiNative"]),
+        .executable(name: "tsumugi-dev", targets: ["TsumugiDevHarness"]),
+    ],
+    dependencies: [
+        // LS-EEND streaming diarization, Apache-2.0 code, MIT model weights (dihard3/100ms).
+        .package(
+            url: "https://github.com/FluidInference/FluidAudio",
+            revision: "c95fd7a2b744a70d6c58631093d5b6f8eabc81cd"
+        )
+    ],
+    targets: [
+        // Contracts + orchestration. Foundation + AVFoundation only; no adapter imports.
+        .target(name: "TsumugiCore"),
+        // Core Audio capture (process tap, input devices, file input, conversion).
+        .target(name: "TsumugiAudio", dependencies: ["TsumugiCore"]),
+        // Apple SpeechAnalyzer adapter (asset management, transcriber streams).
+        .target(name: "TsumugiAppleSpeech", dependencies: ["TsumugiCore"]),
+        // JSONL journal, session metadata, export projections.
+        .target(name: "TsumugiStorage", dependencies: ["TsumugiCore"]),
+        // Optional FluidAudio streaming diarization adapter + fail-open guard.
+        .target(name: "TsumugiDiarization", dependencies: [
+            "TsumugiCore",
+            .product(name: "FluidAudio", package: "FluidAudio"),
+        ]),
+        // Composition root: public factory wiring concrete adapters.
+        .target(name: "TsumugiNative", dependencies: [
+            "TsumugiCore", "TsumugiAudio", "TsumugiAppleSpeech", "TsumugiStorage", "TsumugiDiarization",
+        ]),
+        // Non-interactive verification executable. Public-API consumer only.
+        .executableTarget(name: "TsumugiDevHarness", dependencies: [
+            "TsumugiNative", "TsumugiCore", "TsumugiStorage",
+        ]),
+        .testTarget(name: "TsumugiCoreTests", dependencies: ["TsumugiCore"]),
+        .testTarget(name: "TsumugiAudioTests", dependencies: ["TsumugiAudio", "TsumugiCore"]),
+        .testTarget(name: "TsumugiStorageTests", dependencies: ["TsumugiStorage", "TsumugiCore"]),
+        .testTarget(name: "TsumugiNativeTests", dependencies: ["TsumugiNative", "TsumugiCore"]),
+        .testTarget(name: "TsumugiDevHarnessTests", dependencies: ["TsumugiDevHarness", "TsumugiNative"]),
+        .testTarget(name: "TsumugiIntegrationTests", dependencies: ["TsumugiNative", "TsumugiCore"]),
+    ],
+    swiftLanguageVersions: [.v6]
+)
