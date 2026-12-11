@@ -150,7 +150,7 @@
       "required": ["jsonrpc", "method"],
       "properties": {
         "jsonrpc": { "$ref": "#/$defs/jsonrpc" },
-        "method": { "enum": ["session.event", "operation.event", "telemetry.audio", "telemetry.metrics"] },
+        "method": { "enum": ["session.event", "operation.event", "telemetry.audio", "telemetry.metrics", "telemetry.spectrum"] },
         "params": { "type": "object" }
       },
       "additionalProperties": false
@@ -378,6 +378,25 @@
         "peakDbfs": { "$ref": "#/$defs/dbfs" }
       },
       "additionalProperties": false
+    },
+    "telemetrySpectrum": {
+      "type": "object",
+      "required": ["sessionId", "streamId", "source", "atNs", "bins"],
+      "properties": {
+        "sessionId": { "$ref": "#/$defs/sessionID" },
+        "streamId": { "$ref": "#/$defs/sessionID" },
+        "source": { "$ref": "#/$defs/audioSourceKind" },
+        "atNs": { "type": "integer" },
+        "bins": {
+          "type": "array",
+          "items": { "type": "number", "minimum": 0, "maximum": 1 },
+          "minItems": 1,
+          "maxItems": 64,
+          "description": "normalized magnitudes 0..1; bins[k] is the k-th of N equal-width linear bands spanning 0 Hz..Nyquist of the stream capture sample rate (64 bins = 375 Hz/bin at 48 kHz capture); newest frame replaces the previous entirely."
+        }
+      },
+      "additionalProperties": false,
+      "description": "additive optional telemetry.spectrum, ~20 Hz like telemetry.audio. A worker MAY send it only with capabilities.spectrum=true; workers that cannot compute it never send this method and report spectrum:false."
     },
     "telemetryMetrics": {
       "type": "object",

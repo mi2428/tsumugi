@@ -539,8 +539,8 @@ pub struct TelemetryAudio {
 }
 
 /// Additive `telemetry.spectrum`: normalized magnitude bins (0..1), newest
-/// frame replaces the previous one. Workers that cannot compute it simply
-/// never send it and keep `capabilities.spectrum` unset.
+/// frame replaces the previous one. Workers that cannot compute it never send
+/// the method and report `capabilities.spectrum` false (schema 4.3).
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpectrumTelemetry {

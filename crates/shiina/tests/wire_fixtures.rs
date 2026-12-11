@@ -197,3 +197,25 @@ fn encode_worker_shutdown_response_matches_fixture() {
     let encoded = serde_json::json!({"accepted": true});
     assert_eq!(encoded, fixture);
 }
+
+#[test]
+fn spectrum_fixture_decodes_optional_telemetry() {
+    let lines = fixture_lines("spectrum.jsonl");
+    assert_eq!(lines.len(), 2);
+
+    let v = decode(&lines[0]);
+    assert_eq!(v["method"], "telemetry.spectrum");
+    let t: shiina::rpc::dto::SpectrumTelemetry =
+        serde_json::from_value(v["params"].clone()).unwrap();
+    assert_eq!(t.session_id, "sess-spectrum-1");
+    assert_eq!(t.source, shiina::rpc::dto::AudioSourceKind::Microphone);
+    assert_eq!(t.bins.len(), 64);
+    assert!(t.bins.iter().all(|b| (0.0..=1.0).contains(b)));
+
+    let v2 = decode(&lines[1]);
+    let t2: shiina::rpc::dto::SpectrumTelemetry =
+        serde_json::from_value(v2["params"].clone()).unwrap();
+    assert_eq!(t2.source, shiina::rpc::dto::AudioSourceKind::Remote);
+    assert_eq!(t2.bins.len(), 32);
+    assert!(t2.bins.iter().all(|b| (0.0..=1.0).contains(b)));
+}
