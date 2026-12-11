@@ -346,6 +346,49 @@ fn partial_and_final_segments_have_distinct_styles() {
 }
 
 #[test]
+fn canvas_is_fully_painted_with_theme_background() {
+    for (name, theme, bg) in [
+        (
+            "mocha",
+            shiina::theme::Theme::mocha(),
+            Color::Rgb(30, 30, 46),
+        ),
+        (
+            "latte",
+            shiina::theme::Theme::latte(),
+            Color::Rgb(239, 241, 245),
+        ),
+    ] {
+        let mut app = AppState::new("ja-JP".to_string(), false, 30, theme);
+        app.reduce(UiEvent::HandshakeOk {
+            mock: true,
+            caps: Capabilities::default(),
+        });
+        app.reduce(UiEvent::Resized {
+            width: 80,
+            height: 24,
+        });
+        app.reduce(UiEvent::Tick(1.0));
+        app.dirty = true;
+        let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        t.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+        for y in 0..24u16 {
+            for x in 0..80u16 {
+                let c = t.backend().buffer().cell((x, y)).unwrap();
+                assert_ne!(
+                    c.bg,
+                    Color::Reset,
+                    "{name}: cell {x},{y} fell back to the terminal default"
+                );
+            }
+        }
+        // The panel interiors carry the theme bg (spot-check one blank cell).
+        let c = t.backend().buffer().cell((79, 23)).unwrap();
+        assert_eq!(c.bg, bg, "{name}: canvas bg mismatch");
+    }
+}
+
+#[test]
 fn renders_at_80x24() {
     let (_t, text) = draw_at(80, 24);
     assert!(text.contains("SIMULATION"));

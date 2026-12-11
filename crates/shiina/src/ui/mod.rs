@@ -100,6 +100,15 @@ pub fn source_badge(source: AudioSourceKind) -> &'static str {
 
 pub fn render(f: &mut Frame, app: &mut AppState) {
     let area = f.area();
+    // Copy the palette up front: holding &app.theme across the &mut-app
+    // widget calls would pin the immutable borrow.
+    let bg = app.theme.bg;
+    let fg = app.theme.fg;
+    // Paint the whole canvas with the theme background FIRST so blank cells
+    // never fall back to the terminal default (latte body text on a dark
+    // pane is unreadable otherwise); widgets patch over it.
+    f.buffer_mut()
+        .set_style(area, Style::default().bg(bg).fg(fg));
     if area.width < 40 || area.height < 10 {
         render_too_small(f, area, app);
         return;
@@ -115,6 +124,23 @@ pub fn render(f: &mut Frame, app: &mut AppState) {
     render_hints(f, rows[2], app);
     if let Some(kind) = app.modal {
         render_modal(f, area, app, kind);
+    }
+    normalize_background(f, area, bg);
+}
+
+/// Final pass: widgets rendered with `Style::default()` write bg=Reset (the
+/// terminal default) back over the canvas fill. Repaint only those cells
+/// with the theme background; deliberately themed surfaces (header pill,
+/// modal bg_alt, selection) are left untouched.
+fn normalize_background(f: &mut Frame, area: Rect, bg: ratatui::style::Color) {
+    let buf = f.buffer_mut();
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            let cell = &mut buf[(x, y)];
+            if cell.bg == ratatui::style::Color::Reset {
+                cell.bg = bg;
+            }
+        }
     }
 }
 
@@ -387,6 +413,11 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
         return;
     }
     let bar_w = inner.width as usize;
+    // Reserve one FFT row even on tiny panels; history charts share what is
+    // left over the two meter rows.
+    let fft_reserve = 1u16.min(inner.height.saturating_sub(2));
+    let meters_h = 2u16.min(inner.height);
+    let chart_h = (inner.height.saturating_sub(meters_h + fft_reserve) / 2).min(4);
     let mut row = 0u16;
     for (label, key, color) in [
         ("SYSTEM", AudioSourceKind::Remote, theme.meter_sys),
@@ -419,9 +450,9 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
             },
         );
         row += 1;
-        // Fixed 4-row history per source; never grows into the FFT section.
-        let chart_h = (inner.height - row).min(4);
-        if chart_h >= 2 {
+        // Fixed 4-row history per source (bounded by the shared budget).
+        let avail = (inner.height - row).min(chart_h);
+        if avail >= 2 {
             let hist: Vec<(f64, f64)> = meter
                 .map(|m| {
                     m.history
@@ -434,18 +465,19 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
             f.render_widget(
                 level_chart(&hist, color, theme.level_fill),
                 Rect {
-                    height: chart_h,
+                    height: avail,
                     ..area_at(inner, row)
                 },
             );
-            row += chart_h;
+            row += avail;
         }
     }
     if row >= inner.height {
         return;
     }
+    let rest_h = inner.height - row;
     let rest = Rect {
-        height: inner.height - row,
+        height: rest_h,
         ..area_at(inner, row)
     };
     let caps_spectrum = app.caps.as_ref().map(|c| c.spectrum).unwrap_or(false);
@@ -470,21 +502,20 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
             ])),
             rest,
         );
-        return;
-    }
-    let stale = state.unwrap().is_stale(app.now);
-    f.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            if stale { "FFT (stale)" } else { "FFT" },
-            Style::default().fg(theme.faint),
-        ))),
-        Rect {
-            height: 1,
-            ..area_at(inner, row)
-        },
-    );
-    row += 1;
-    if row < inner.height {
+        row += 1;
+    } else if rest_h >= 3 {
+        let stale = state.unwrap().is_stale(app.now);
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                if stale { "FFT (stale)" } else { "FFT" },
+                Style::default().fg(theme.faint),
+            ))),
+            Rect {
+                height: 1,
+                ..area_at(inner, row)
+            },
+        );
+        row += 1;
         let fft_h = (inner.height - row).min(6);
         if fft_h >= 2 {
             render_spectrum(
@@ -495,8 +526,68 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
                 },
                 app,
             );
+            row += fft_h;
         }
+    } else {
+        // One-row mini spectrum for panels too small for the bar chart.
+        let bins = state.map(|s| s.bins.clone()).unwrap_or_default();
+        let mini = mini_spectrum(&bins, rest.width.saturating_sub(4) as usize);
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("FFT ", Style::default().fg(theme.faint)),
+                Span::styled(mini, Style::default().fg(theme.animation_fg)),
+            ])),
+            rest,
+        );
+        row += 1;
     }
+    // Per-source status lines fill any leftover height.
+    if row < inner.height {
+        let lines: Vec<Line> = [
+            ("SYSTEM", AudioSourceKind::Remote),
+            ("MIC", AudioSourceKind::Microphone),
+        ]
+        .iter()
+        .map(|(label, key)| {
+            let meter = app.audio.get(key.as_str());
+            let display = meter.map(|m| m.display).unwrap_or(0.0);
+            let peak = meter.map(|m| m.peak).unwrap_or(0.0);
+            let clipped = meter.map(|m| m.clipped).unwrap_or(false);
+            let stale = app.is_stale_audio(key.as_str());
+            let state_word = if clipped {
+                "CLIP"
+            } else if stale {
+                "STALE"
+            } else {
+                "live"
+            };
+            Line::from(Span::styled(
+                format!(
+                    "{label} {:.0}% peak {:.0}% {state_word}",
+                    display * 100.0,
+                    peak * 100.0
+                ),
+                Style::default().fg(theme.faint),
+            ))
+        })
+        .collect();
+        f.render_widget(
+            Paragraph::new(lines),
+            Rect {
+                height: inner.height - row,
+                ..area_at(inner, row)
+            },
+        );
+    }
+}
+
+/// One-row textual spectrum for panels too small for the bar chart.
+fn mini_spectrum(bins: &[f64], width: usize) -> String {
+    const RAMP: [char; 8] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '█'];
+    let bars = aggregate_bins(bins, width.max(1));
+    bars.iter()
+        .map(|b| RAMP[(b.clamp(0.0, 1.0) * 7.0).round() as usize])
+        .collect()
 }
 
 fn area_at(inner: Rect, row: u16) -> Rect {
@@ -924,7 +1015,7 @@ fn render_diagnostics_panel(f: &mut Frame, area: Rect, app: &AppState) {
     let block = panel_block("DIAGNOSTICS", theme, false);
     f.render_widget(block.clone(), area);
     let inner = block.inner(area);
-    if inner.height < 3 || inner.width < 20 {
+    if inner.height == 0 || inner.width < 20 {
         return;
     }
     let lag_hist: Vec<u64> = app
@@ -953,6 +1044,26 @@ fn render_diagnostics_panel(f: &mut Frame, area: Rect, app: &AppState) {
         ),
         None => "metrics n/a".to_string(),
     };
+    // One-line summary for panels that cannot fit the sparkline layout.
+    let lag_now = app
+        .metrics
+        .as_ref()
+        .and_then(|m| m.asr_lag_ms)
+        .map(|v| format!("{:.0}ms", v))
+        .unwrap_or_else(|| "-".to_string());
+    let bklog_now = app
+        .metrics
+        .as_ref()
+        .and_then(|m| m.queue_high_water)
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "-".to_string());
+    let summary = format!(
+        "lag {} | bklog {} | gaps {} | wrn {}",
+        lag_now,
+        bklog_now,
+        app.gap_count,
+        app.warnings.iter().count()
+    );
     let info = vec![
         Line::from(Span::styled(live, Style::default().fg(theme.fg))),
         Line::from(Span::styled(
@@ -985,11 +1096,29 @@ fn render_diagnostics_panel(f: &mut Frame, area: Rect, app: &AppState) {
             Style::default().fg(theme.fg),
         )),
     ];
+    // Compact fallback: tiny panels get the summary line(s) only.
+    if inner.height < 8 {
+        let mut lines = vec![Line::from(Span::styled(
+            summary,
+            Style::default().fg(theme.fg),
+        ))];
+        lines.extend(info.into_iter().skip(1));
+        let show = lines
+            .into_iter()
+            .take(inner.height as usize)
+            .collect::<Vec<_>>();
+        f.render_widget(Paragraph::new(show), inner);
+        return;
+    }
     // Fixed-height labeled sparklines; the metrics list follows right after
     // (no mid-panel gap), leftover height stays blank at the bottom.
     let info_h = (info.len() as u16).clamp(1, inner.height.saturating_sub(2));
     let top_h = inner.height - info_h;
-    let info_top = if top_h >= 8 { 8u16 } else { top_h.saturating_sub(2) };
+    let info_top = if top_h >= 8 {
+        8u16
+    } else {
+        top_h.saturating_sub(2)
+    };
     let info_area = Rect {
         y: inner.y + info_top,
         height: info_h,
