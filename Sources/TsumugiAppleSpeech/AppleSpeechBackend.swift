@@ -126,6 +126,7 @@ public final class AppleSpeechBackend: SpeechRecognitionBackend, Sendable {
     public func makeStream(
         locale requested: Locale, source: AudioSourceKind, streamID: UUID
     ) async throws -> any SpeechRecognitionStream {
+        try await Self.ensureSpeechAuthorization(source: source)
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) else {
             throw TsumugiError(
                 code: .localeUnsupported,
@@ -141,6 +142,55 @@ public final class AppleSpeechBackend: SpeechRecognitionBackend, Sendable {
     static func makeTranscriber(locale: Locale) -> SpeechTranscriber {
         SpeechTranscriber(
             locale: locale, preset: .timeIndexedProgressiveTranscription)
+    }
+
+    /// The Speech framework only prompts when authorization is requested.
+    /// Probing `authorizationStatus()` alone leaves a notDetermined app failing
+    /// the analyzer with no UI. Guard the request: an app without
+    /// NSSpeechRecognitionUsageDescription (Rex) would be terminated by TCC if
+    /// it asked, so report a clear error instead.
+    private static func ensureSpeechAuthorization(source: AudioSourceKind) async throws {
+        if SFSpeechRecognizer.authorizationStatus() == .authorized { return }
+        guard hostHasSpeechUsageDescription() else {
+            throw TsumugiError(
+                code: .recognitionFailed,
+                message:
+                    "speech recognition unavailable: this terminal has no NSSpeechRecognitionUsageDescription; run shiina in Ghostty",
+                fatal: true, source: source)
+        }
+        let granted: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation {
+            continuation in
+            SFSpeechRecognizer.requestAuthorization { status in
+                continuation.resume(returning: status)
+            }
+        }
+        guard granted == .authorized else {
+            throw TsumugiError(
+                code: .recognitionFailed,
+                message:
+                    "speech recognition permission denied; enable Speech Recognition for the terminal app in System Settings > Privacy & Security",
+                fatal: true, source: source)
+        }
+    }
+
+    private static func hostHasSpeechUsageDescription() -> Bool {
+        let paths: [String]
+        switch ProcessInfo.processInfo.environment["TERM_PROGRAM"] ?? "" {
+        case "ghostty":
+            paths = ["/Applications/Ghostty.app/Contents/Info.plist"]
+        case "iTerm.app":
+            paths = ["/Applications/iTerm.app/Contents/Info.plist"]
+        case "rex":
+            paths = ["/Applications/Rex.app/Contents/Info.plist"]
+        case "Apple_Terminal":
+            paths = ["/System/Applications/Utilities/Terminal.app/Contents/Info.plist"]
+        default:
+            return false
+        }
+        return paths.contains { path in
+            guard let info = NSDictionary(contentsOfFile: path) else { return false }
+            return info["NSSpeechRecognitionUsageDescription"] is String
+        }
     }
 
     static func normalize(_ identifier: String) -> String {

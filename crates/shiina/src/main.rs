@@ -102,7 +102,7 @@ fn build_config(opts: &CliOptions) -> SessionConfig {
     SessionConfig {
         locale_identifier: opts.locale.clone(),
         remote,
-        microphone_device_uid: opts.mic.clone().filter(|m| m != "default"),
+        microphone_device_uid: opts.mic.clone(),
         diarization: opts.diarization.clone(),
         require_diarization: None,
         storage: StorageConfig {

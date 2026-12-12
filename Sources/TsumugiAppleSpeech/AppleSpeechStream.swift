@@ -26,6 +26,8 @@ final class AppleSpeechStream: SpeechRecognitionStream, @unchecked Sendable {
 
     private struct State {
         var streamStartNs: Int64?
+        /// End of the previous analyzer buffer on the synthesized timeline.
+        var nextStartNs: Int64 = 0
         var finished = false
         var prepared = false
     }
@@ -107,20 +109,29 @@ final class AppleSpeechStream: SpeechRecognitionStream, @unchecked Sendable {
             }
             try await Task.sleep(nanoseconds: 1_000_000)
         }
-        let startSet = lock.withLock { state -> Bool in
-            if state.streamStartNs == nil {
-                state.streamStartNs = chunk.sessionTimeNs
-                return true
-            }
-            return false
-        }
         guard let buffer = Self.makeBuffer(chunk: chunk, format: avTargetFormat, frameCount: chunk.frameCount) else {
             throw TsumugiError(
                 code: .internalError, message: "chunk conversion failed for \(chunk.format)")
         }
-        let streamStart = lock.withLock { $0.streamStartNs } ?? chunk.sessionTimeNs
-        let relativeNs = chunk.sessionTimeNs - streamStart
-        let startTime = CMTime(value: CMTimeValue(relativeNs), timescale: 1_000_000_000)
+        // Rate conversion (96 kHz input -> 16 kHz analyzer) can round the
+        // output length up, so the next input chunk's capture timestamp can be
+        // earlier than the previous output buffer's end. SpeechAnalyzer treats
+        // that as "timestamp overlaps or precedes prior audio" and fails the
+        // stream. Synthesize a contiguous, monotonic timeline from the first
+        // captured timestamp and the actual output buffer durations.
+        let durationNs = Int64(
+            (Double(chunk.frameCount) / chunk.format.sampleRate * 1_000_000_000.0).rounded())
+        let startNs = lock.withLock { state -> Int64 in
+            if state.streamStartNs == nil {
+                state.streamStartNs = chunk.sessionTimeNs
+            }
+            let streamStart = state.streamStartNs ?? chunk.sessionTimeNs
+            let capturedRelative = max(0, chunk.sessionTimeNs - streamStart)
+            let start = max(capturedRelative, state.nextStartNs)
+            state.nextStartNs = start + durationNs
+            return start
+        }
+        let startTime = CMTime(value: CMTimeValue(startNs), timescale: 1_000_000_000)
         inputContinuation.yield(AnalyzerInput(buffer: buffer, bufferStartTime: startTime))
     }
 

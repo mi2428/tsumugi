@@ -104,6 +104,17 @@ enum AudioSystem {
     }
 
     static func deviceObject(forUID uid: String) -> AudioObjectID? {
+        if uid == "default" {
+            var address = audioPropertyAddress(kAudioHardwarePropertyDefaultInputDevice)
+            var output = AudioObjectID(kAudioObjectUnknown)
+            var size = UInt32(MemoryLayout<AudioObjectID>.stride)
+            let status = AudioObjectGetPropertyData(
+                systemObject, &address, 0, nil, &size, &output)
+            guard status == noErr, output != AudioObjectID(kAudioObjectUnknown) else {
+                return nil
+            }
+            return output
+        }
         var address = audioPropertyAddress(kAudioHardwarePropertyTranslateUIDToDevice)
         var cfUID = uid as CFString
         var output = AudioObjectID(kAudioObjectUnknown)

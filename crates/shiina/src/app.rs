@@ -482,7 +482,26 @@ impl AppState {
             "error" => {
                 if let Some(p) = ev.as_error() {
                     if p.fatal {
-                        self.phase = SessionPhase::Failed(format!("{}: {}", p.code, p.message));
+                        let detail = match p.underlying.as_deref() {
+                            Some(underlying) => {
+                                format!("{}: {} ({underlying})", p.code, p.message)
+                            }
+                            None => format!("{}: {}", p.code, p.message),
+                        };
+                        self.phase = SessionPhase::Failed(detail.clone());
+                        let source = match p.source.as_deref() {
+                            Some("microphone") => crate::rpc::dto::AudioSourceKind::Microphone,
+                            Some("file") => crate::rpc::dto::AudioSourceKind::File,
+                            _ => crate::rpc::dto::AudioSourceKind::Remote,
+                        };
+                        let key = SortKey {
+                            start_ns: (self.now * 1_000_000_000.0) as i64,
+                            source,
+                            stream_id: String::new(),
+                            id: format!("__fatal_{}", self.generation),
+                        };
+                        self.transcript
+                            .add_marker(key, format!("session failed: {detail}"));
                     } else {
                         self.warnings.push(crate::rpc::dto::WarningPayload {
                             code: p.code,

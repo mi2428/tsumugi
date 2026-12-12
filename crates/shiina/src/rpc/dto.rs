@@ -123,7 +123,7 @@ pub struct AssetsStatusResult {
 pub struct SessionConfig {
     pub locale_identifier: String,
     pub remote: CaptureSelection,
-    #[serde(default)]
+    #[serde(default, rename = "microphoneDeviceUID")]
     pub microphone_device_uid: Option<String>,
     #[serde(default = "default_diarization")]
     pub diarization: String,
@@ -724,5 +724,25 @@ fn id_string(v: &Value) -> Option<String> {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CaptureSelection, SessionConfig, StorageConfig};
+
+    #[test]
+    fn microphone_uid_uses_the_wire_acronym() {
+        let config = SessionConfig {
+            locale_identifier: "ja-JP".to_string(),
+            remote: CaptureSelection::SystemWide,
+            microphone_device_uid: Some("default".to_string()),
+            diarization: "off".to_string(),
+            require_diarization: None,
+            storage: StorageConfig { enabled: false },
+        };
+        let value = serde_json::to_value(&config).unwrap();
+        assert_eq!(value["microphoneDeviceUID"].as_str(), Some("default"));
+        assert!(value.get("microphoneDeviceUid").is_none());
     }
 }

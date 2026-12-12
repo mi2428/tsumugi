@@ -1,7 +1,7 @@
 // Input-device capture (SPEC 5.2): binds to an explicit device UID via the
-// HAL (microphone, BlackHole, Loopback). Never touches the system default
-// input. The device is not owned beyond this session's IOProc; disappearing
-// devices surface as gaps (Phase 3 lifecycle).
+// HAL (microphone, BlackHole, Loopback). The literal UID "default" resolves
+// to the system default input device. The device is not owned beyond this
+// session's IOProc; disappearing devices surface as gaps (Phase 3 lifecycle).
 
 import AVFoundation
 import CoreAudio
@@ -59,6 +59,18 @@ public final class DeviceInputCapture: AudioCapture, Sendable {
             throw TsumugiError(
                 code: .invalidConfiguration,
                 message: "DeviceInputCapture requires an .inputDevice selection")
+        }
+        // Core Audio does not surface the TCC prompt by itself. Request audio
+        // input access before starting the IOProc; otherwise the OS may hand
+        // back silence with no prompt. The terminal app supplies the usage
+        // description (Rex/Ghostty both declare NSMicrophoneUsageDescription).
+        let granted = await AVCaptureDevice.requestAccess(for: .audio)
+        guard granted else {
+            throw TsumugiError(
+                code: .capturePermissionDenied,
+                message:
+                    "audio input access denied; enable Microphone for the terminal app in System Settings > Privacy & Security",
+                fatal: true, source: source)
         }
         guard let deviceID = AudioSystem.deviceObject(forUID: uid) else {
             throw TsumugiError(code: .captureFailed, message: "input device not found: \(uid)")
@@ -122,11 +134,14 @@ public final class DeviceInputCapture: AudioCapture, Sendable {
         source: AudioSourceKind, format: AudioFormat, writer: any AudioChunkWriter,
         sequenceCounter: SequenceCounter
     ) {
+        // inputTime is the time of the first sample in the input buffer; now is
+        // when the callback happened. The former keeps chunk starts monotonic
+        // when the IO thread is late, which the speech analyzer requires.
         let hostTimeNs: Int64
-        if now.pointee.mFlags.contains(.hostTimeValid) {
-            hostTimeNs = MachTime.nanoseconds(fromHostTicks: now.pointee.mHostTime)
-        } else {
+        if inputTime.pointee.mFlags.contains(.hostTimeValid) {
             hostTimeNs = MachTime.nanoseconds(fromHostTicks: inputTime.pointee.mHostTime)
+        } else {
+            hostTimeNs = MachTime.nanoseconds(fromHostTicks: now.pointee.mHostTime)
         }
         let buffers = UnsafeMutableAudioBufferListPointer(
             UnsafeMutablePointer(mutating: inputData))
