@@ -1,9 +1,10 @@
 // The session actor: state machine, event sequencing, snapshot/resync, and
-// lifecycle (SPEC 4, 9). Workers and pumps live in SessionRuntime /
+// lifecycle. Workers and pumps live in SessionRuntime /
 // SessionPumps and report back here; the actor serializes all event emission
 // and store mutation.
 
 import Foundation
+import Synchronization
 
 public struct SessionSubscription: Sendable {
     public let snapshot: SessionSnapshot
@@ -57,6 +58,7 @@ public actor Session {
     var diarizationActive = false
     var actualSources: [AudioSourceInfo] = []
     private var ended = false
+    private var pendingFileEof = false
     private var latestAudioLevels: [UUID: AudioLevelReading] = [:]
     private var latestSpectrum: [UUID: SpectrumReading] = [:]
     var committedIntervals: [SpeakerInterval] = []
@@ -181,8 +183,15 @@ public actor Session {
             await fail(with: error)
             throw error
         }
+        // A consumer stop or an immediate EOF may have torn the session down
+        // while openPipelines() was suspended; never revive it as running.
+        guard state == .preparing else { return }
         state = .running
         await emit(.stateChanged(.running, reason: .startRequested))
+        if pendingFileEof {
+            pendingFileEof = false
+            await stop(reason: .fileEof)
+        }
     }
 
     public func stop() async {
@@ -192,6 +201,13 @@ public actor Session {
     /// File input reaches EOF on its own; end the session instead of waiting
     /// for a consumer stop that never comes.
     func stopAfterFileEof() async {
+        // The file reader can reach EOF while openPipelines() is still
+        // registering workers/pumps. Defer the stop until start() has a
+        // complete pipeline, otherwise the final ASR result is dropped.
+        if state == .preparing {
+            pendingFileEof = true
+            return
+        }
         await stop(reason: .fileEof)
     }
 
@@ -381,7 +397,13 @@ public actor Session {
             for task in workerTasks { task.cancel() }
             for task in workerTasks { _ = await withTimeout(seconds: 5) { await task.value } }
         }
-        for task in pumpTasks { _ = await withTimeout(seconds: 8) { await task.value } }
+        for task in pumpTasks {
+            let finished = await withTimeout(seconds: 8) {
+                await task.value
+                return true
+            }
+            if finished == nil { task.cancel() }
+        }
         if let journal = components.journal, journalHealthy {
             try? await journal.flush()
             try? await journal.close()
@@ -395,17 +417,40 @@ public actor Session {
     }
 }
 
-func withTimeout<T: Sendable>(
+public func withTimeout<T: Sendable>(
     seconds: Double, _ operation: @escaping @Sendable () async -> T
 ) async -> T? {
-    await withTaskGroup(of: T?.self) { group in
-        group.addTask { await operation() }
-        group.addTask {
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            return nil
+    let completed = Mutex(false)
+    let operationTask = Mutex<Task<Void, Never>?>(nil)
+    let timeoutTask = Mutex<Task<Void, Never>?>(nil)
+
+    return await withCheckedContinuation { continuation in
+        let task = Task.detached {
+            let value = await operation()
+            let shouldResume = completed.withLock { done -> Bool in
+                if done { return false }
+                done = true
+                return true
+            }
+            if shouldResume {
+                timeoutTask.withLock { $0?.cancel() }
+                continuation.resume(returning: value)
+            }
         }
-        let first = await group.next() ?? nil
-        group.cancelAll()
-        return first
+        operationTask.withLock { $0 = task }
+
+        let timeout = Task.detached {
+            try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+            let shouldResume = completed.withLock { done -> Bool in
+                if done { return false }
+                done = true
+                return true
+            }
+            if shouldResume {
+                operationTask.withLock { $0?.cancel() }
+                continuation.resume(returning: nil)
+            }
+        }
+        timeoutTask.withLock { $0 = timeout }
     }
 }

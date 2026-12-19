@@ -5,6 +5,27 @@ import TsumugiAudio
 @testable import TsumugiCore
 @testable import TsumugiNative
 
+
+private final class ImmediateEofCapture: AudioCapture, @unchecked Sendable {
+    func listSources() async throws -> [AudioSourceInfo] { [] }
+
+    func resolveFormat(for selection: CaptureSelection) async throws -> AudioFormat {
+        AudioFormat(sampleRate: 48_000, channelCount: 1)
+    }
+
+    func start(
+        _ selection: CaptureSelection, source: AudioSourceKind, timeOriginNs: Int64,
+        writer: any AudioChunkWriter, reporter: any AudioEventReporting
+    ) async throws {
+        await reporter.reportSourceChanged(
+            SourceChangedPayload(
+                source: .file, streamID: UUID(), action: .detached, newEpoch: nil,
+                format: nil, detail: "immediate EOF"))
+    }
+
+    func stop() async {}
+}
+
 final class FileEofTests: XCTestCase {
     private func withTimeout(
         seconds: Double, _ operation: @escaping @Sendable () async -> SessionEvent?
@@ -129,5 +150,47 @@ final class FileEofTests: XCTestCase {
         XCTAssertTrue(
             snapshot.finalSegments.contains { $0.text == "最後の結果" },
             "final result was not drained before sessionEnded: \(snapshot.finalSegments.map(\.text))")
+    }
+
+    /// EOF can arrive while openPipelines() is still registering tasks.
+    /// It must be deferred until the pipeline is complete, never turned back
+    /// into a running session after teardown.
+    func testEofDuringStartDoesNotResurrectRunningSession() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tsumugi-eof-start-\(UUID().uuidString).caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        FileManager.default.createFile(atPath: url.path, contents: Data())
+
+        let support = SpeechSupportReport(
+            locales: [
+                .init(
+                    identifier: "ja-JP", assetsInstalled: true, assetInstallRequired: false,
+                    directlySupported: true, equivalentLocales: [])
+            ], detail: nil)
+        let components = SessionComponents(
+            remoteCapture: ImmediateEofCapture(), micCapture: nil,
+            speech: FakeSpeechBackend(scriptedResults: [], supportReport: support),
+            diarization: nil, journal: nil, clock: FakeClock())
+        let session = TsumugiFactory.makeSession(
+            components: components,
+            configuration: SessionConfiguration(
+                localeIdentifier: "ja-JP", remote: .file(url),
+                storage: StoragePolicy(mode: .memoryOnly)))
+        try await session.prepare()
+        let subscription = await session.subscribe()
+        try await session.start()
+
+        let ended = await withTimeout(seconds: 5) {
+            for await event in subscription.events {
+                if case .sessionEnded = event.payload { return event }
+            }
+            return nil
+        }
+        guard let ended, case .sessionEnded(let payload) = ended.payload else {
+            return XCTFail("session did not end from immediate EOF")
+        }
+        XCTAssertEqual(payload.reason, .fileEof)
+        let snapshot = await session.snapshot()
+        XCTAssertEqual(snapshot.state, .finished)
     }
 }
