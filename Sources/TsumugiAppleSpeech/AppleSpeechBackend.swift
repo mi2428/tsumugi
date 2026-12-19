@@ -1,11 +1,11 @@
-// Apple SpeechAnalyzer adapter (SPEC 7). Signatures are pinned to the
-// installed SDK's Speech.swiftinterface (research report
-// speechanalyzer-api.md; typecheck + runtime verified). The analyzer does
-// not resample, so the stream converts chunks to
+// Apple SpeechAnalyzer adapter. Signatures are pinned to the installed SDK's
+// Speech.swiftinterface (typecheck + runtime verified). The analyzer does not
+// resample, so the stream converts chunks to
 // SpeechAnalyzer.bestAvailableAudioFormat (16 kHz mono Int16 on this
 // machine) before feeding.
 
 import AVFoundation
+import AppKit
 import CoreMedia
 import Foundation
 import Speech
@@ -40,7 +40,7 @@ public final class AppleSpeechBackend: SpeechRecognitionBackend, Sendable {
             detail: "maximumReservedLocales=\(AssetInventory.maximumReservedLocales)")
     }
 
-    /// Explicit asset installation (SPEC 7.1: session start never downloads).
+    /// Explicit asset installation.
     public func installAssets(locale requested: Locale) async throws {
         guard SpeechTranscriber.isAvailable else {
             throw TsumugiError(code: .localeUnsupported, message: "SpeechTranscriber unavailable")
@@ -84,7 +84,7 @@ public final class AppleSpeechBackend: SpeechRecognitionBackend, Sendable {
                 underlying: String(describing: error))
         }
         poller.cancel()
-        progressContinuations.withLock { continuations in
+        _ = progressContinuations.withLock { continuations in
             continuations[key]?.yield(
                 AssetInstallProgress(phase: .completed, progress: 1, detail: nil))
         }
@@ -147,7 +147,7 @@ public final class AppleSpeechBackend: SpeechRecognitionBackend, Sendable {
     /// The Speech framework only prompts when authorization is requested.
     /// Probing `authorizationStatus()` alone leaves a notDetermined app failing
     /// the analyzer with no UI. Guard the request: an app without
-    /// NSSpeechRecognitionUsageDescription (Rex) would be terminated by TCC if
+    /// NSSpeechRecognitionUsageDescription would be terminated by TCC if
     /// it asked, so report a clear error instead.
     private static func ensureSpeechAuthorization(source: AudioSourceKind) async throws {
         if SFSpeechRecognizer.authorizationStatus() == .authorized { return }
@@ -155,7 +155,7 @@ public final class AppleSpeechBackend: SpeechRecognitionBackend, Sendable {
             throw TsumugiError(
                 code: .recognitionFailed,
                 message:
-                    "speech recognition unavailable: this terminal has no NSSpeechRecognitionUsageDescription; run shiina in Ghostty",
+                    "speech recognition unavailable: the hosting terminal app does not declare NSSpeechRecognitionUsageDescription; use a compatible terminal or set SHIINA_TERMINAL_INFO_PLIST",
                 fatal: true, source: source)
         }
         let granted: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation {
@@ -174,23 +174,38 @@ public final class AppleSpeechBackend: SpeechRecognitionBackend, Sendable {
     }
 
     private static func hostHasSpeechUsageDescription() -> Bool {
-        let paths: [String]
-        switch ProcessInfo.processInfo.environment["TERM_PROGRAM"] ?? "" {
-        case "ghostty":
-            paths = ["/Applications/Ghostty.app/Contents/Info.plist"]
-        case "iTerm.app":
-            paths = ["/Applications/iTerm.app/Contents/Info.plist"]
-        case "rex":
-            paths = ["/Applications/Rex.app/Contents/Info.plist"]
-        case "Apple_Terminal":
-            paths = ["/System/Applications/Utilities/Terminal.app/Contents/Info.plist"]
-        default:
+        let environment = ProcessInfo.processInfo.environment
+        if let override = environment["SHIINA_TERMINAL_INFO_PLIST"] {
+            return plistHasSpeechUsageDescription(override)
+        }
+        if let bundleInfo = Bundle.main.url(forResource: "Info", withExtension: "plist")?.path,
+            plistHasSpeechUsageDescription(bundleInfo)
+        {
+            return true
+        }
+
+        let knownBundleIDs: [String: String] = [
+            "ghostty": "com.mitchellh.ghostty",
+            "iTerm.app": "com.googlecode.iterm2",
+            "Apple_Terminal": "com.apple.Terminal",
+            "WezTerm": "com.github.wez.wezterm",
+            "vscode": "com.microsoft.VSCode",
+            "kitty": "net.kovidgoyal.kitty",
+            "Alacritty": "org.alacritty",
+        ]
+        guard let term = environment["TERM_PROGRAM"],
+            let bundleID = knownBundleIDs[term],
+            let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        else {
             return false
         }
-        return paths.contains { path in
-            guard let info = NSDictionary(contentsOfFile: path) else { return false }
-            return info["NSSpeechRecognitionUsageDescription"] is String
-        }
+        return plistHasSpeechUsageDescription(
+            appURL.appendingPathComponent("Contents/Info.plist").path)
+    }
+
+    private static func plistHasSpeechUsageDescription(_ path: String) -> Bool {
+        guard let info = NSDictionary(contentsOfFile: path) else { return false }
+        return info["NSSpeechRecognitionUsageDescription"] is String
     }
 
     static func normalize(_ identifier: String) -> String {
