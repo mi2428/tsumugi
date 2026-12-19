@@ -37,9 +37,8 @@ public final class ProcessTapCapture: AudioCapture, Sendable {
     public func resolveFormat(for selection: CaptureSelection) async throws -> AudioFormat {
         switch selection {
         case .processIDs, .bundleID, .systemWide:
-            // Tap format measured on this machine (48 kHz, 2 ch, Float32);
-            // the actual format is re-read at start and reported via
-            // sourceChanged(format:).
+            // Fallback tap format (48 kHz, 2 ch, Float32); the actual format
+            // is re-read at start and reported via sourceChanged(format:).
             AudioFormat(sampleRate: 48_000, channelCount: 2)
         case .inputDevice:
             throw TsumugiError(

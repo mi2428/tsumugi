@@ -1,8 +1,8 @@
 // Apple SpeechAnalyzer adapter. Signatures are pinned to the installed SDK's
 // Speech.swiftinterface (typecheck + runtime verified). The analyzer does not
 // resample, so the stream converts chunks to
-// SpeechAnalyzer.bestAvailableAudioFormat (16 kHz mono Int16 on this
-// machine) before feeding.
+// SpeechAnalyzer.bestAvailableAudioFormat (typically 16 kHz mono Int16)
+// before feeding.
 
 import AVFoundation
 import AppKit
