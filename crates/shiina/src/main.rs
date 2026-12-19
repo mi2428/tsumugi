@@ -18,7 +18,9 @@ use shiina::rpc::dto::{
 use shiina::terminal::TuiGuard;
 use shiina::theme::Theme;
 use shiina::ui::keys;
-use shiina::worker::{drain_stderr, spawn_worker, terminate_worker, StderrCapture};
+use shiina::worker::{
+    drain_stderr, spawn_worker, terminate_worker, terminate_worker_force, StderrCapture,
+};
 
 const RENDER_DRAIN_BUDGET_MS: u64 = 4;
 const RENDER_DRAIN_MAX_EVENTS: usize = 64;
@@ -223,14 +225,14 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (ui_tx, mut ui_rx) = tokio::sync::mpsc::channel::<UiEvent>(32);
 
-    // Signals are forwarded as UiEvent::Key(Quit) through ui_tx so the main
-    // select loop owns the single shutdown path; a dedicated task survives
-    // even when the EventStream side is busy (fixes missed SIGINT stalls).
+    // Signals are forwarded as UiEvent::Key(ForceQuit) through ui_tx so the
+    // main select loop owns the single shutdown path. Ctrl-C must not open
+    // the quit confirmation modal.
     {
         let tx = ui_tx.clone();
         tokio::spawn(async move {
             let _ = tokio::signal::ctrl_c().await;
-            let _ = tx.send(UiEvent::Key(keys::KeyAction::Quit)).await;
+            let _ = tx.send(UiEvent::Key(keys::KeyAction::ForceQuit)).await;
         });
     }
     {
@@ -240,11 +242,17 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .expect("SIGTERM handler");
             sigterm.recv().await;
-            let _ = tx.send(UiEvent::Key(keys::KeyAction::Quit)).await;
+            let _ = tx.send(UiEvent::Key(keys::KeyAction::ForceQuit)).await;
         });
     }
 
+    // Launch straight into transcription; there is no manual start/stop.
+    if matches!(app.conn, shiina::app::ConnState::Ready) {
+        start_session(&client, &mut app, &opts, &ui_tx);
+    }
+
     let bench = std::env::var("TSUMUGI_BENCH").is_ok();
+    let mut force_quit = false;
     let mut frame_times: Vec<Duration> = Vec::new();
     let snapshot_in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
     loop {
@@ -262,8 +270,11 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
                 match ev {
                     Some(Ok(CEvent::Key(k))) => {
                         let action = keys::map(k);
-                        handle_key_action(action, &client, &mut app, &opts, &ui_tx);
-                        if action == keys::KeyAction::Quit && app.quit_requested {
+                        if action == keys::KeyAction::ForceQuit {
+                            force_quit = true;
+                        }
+                        handle_key_action(action, &client, &mut app, &ui_tx);
+                        if app.quit_requested {
                             break;
                         }
                     }
@@ -333,6 +344,12 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
             }
             ev = ui_rx.recv() => {
                 if let Some(ev) = ev {
+                    if matches!(
+                        ev,
+                        UiEvent::Key(keys::KeyAction::ForceQuit)
+                    ) {
+                        force_quit = true;
+                    }
                     app.reduce(ev);
                 }
             }
@@ -368,7 +385,7 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
         }
     }
 
-    let exit_code = shutdown_sequence(&mut worker.child, client, &mut app).await;
+    let exit_code = shutdown_sequence(&mut worker.child, client, &mut app, force_quit).await;
     if bench && !frame_times.is_empty() {
         let mut sorted = frame_times.clone();
         sorted.sort();
@@ -393,103 +410,90 @@ fn now_seconds() -> f64 {
         .as_secs_f64()
 }
 
-fn handle_key_action(
-    action: keys::KeyAction,
+fn start_session(
     client: &shiina::rpc::client::RpcClient,
     app: &mut AppState,
     opts: &CliOptions,
     ui_tx: &tokio::sync::mpsc::Sender<UiEvent>,
 ) {
+    if app.session_id.is_some() || app.phase != shiina::app::SessionPhase::Idle {
+        return;
+    }
+    let config = build_config(opts);
+    let params = serde_json::json!({"config": config});
+    let client = client.clone();
+    let tx = ui_tx.clone();
+    tokio::spawn(async move {
+        match client
+            .request("session.start", params, SHUTDOWN_RPC_TIMEOUT)
+            .await
+        {
+            Ok(v) => {
+                let session_id = v
+                    .get("sessionId")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                tx.send(UiEvent::SessionStarted {
+                    session_id,
+                    config: Some(config),
+                    wall: None,
+                })
+                .await
+                .ok();
+            }
+            Err(e) => {
+                eprintln!("shiina: session.start failed: {e}");
+            }
+        }
+    });
+}
+
+fn handle_key_action(
+    action: keys::KeyAction,
+    client: &shiina::rpc::client::RpcClient,
+    app: &mut AppState,
+    ui_tx: &tokio::sync::mpsc::Sender<UiEvent>,
+) {
     use keys::KeyAction as K;
     app.reduce(UiEvent::Key(action));
-    match action {
-        K::Start => {
-            if app.session_id.is_none() && app.phase == shiina::app::SessionPhase::Idle {
-                let config = build_config(opts);
-                let params = serde_json::json!({"config": config});
+    if action == K::Export {
+        if let Some(session_id) = app.session_id.clone() {
+            if app.export_result.is_none()
+                && matches!(app.phase, shiina::app::SessionPhase::Finished(_))
+            {
                 let client = client.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
-                    match client
-                        .request("session.start", params, SHUTDOWN_RPC_TIMEOUT)
-                        .await
-                    {
-                        Ok(v) => {
-                            let session_id = v
-                                .get("sessionId")
+                    let result = client
+                        .request(
+                            "session.export",
+                            serde_json::json!({"sessionId": session_id, "format": "md"}),
+                            QUERY_TIMEOUT,
+                        )
+                        .await;
+                    let view = match result {
+                        Ok(v) => shiina::app::ExportResultView {
+                            path: v
+                                .get("path")
                                 .and_then(serde_json::Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            tx.send(UiEvent::SessionStarted {
-                                session_id,
-                                config: Some(config),
-                                wall: None,
-                            })
-                            .await
-                            .ok();
-                        }
-                        Err(e) => {
-                            eprintln!("shiina: session.start failed: {e}");
-                        }
-                    }
+                                .map(String::from),
+                            error: None,
+                            incomplete: v
+                                .get("incomplete")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false),
+                        },
+                        Err(e) => shiina::app::ExportResultView {
+                            path: None,
+                            error: Some(e.to_string()),
+                            incomplete: false,
+                        },
+                    };
+                    tx.send(UiEvent::Export(view)).await.ok();
                 });
             }
         }
-        K::Stop => {
-            if let Some(session_id) = app.session_id.clone() {
-                if app.phase == shiina::app::SessionPhase::Running {
-                    let client = client.clone();
-                    tokio::spawn(async move {
-                        let _ = client
-                            .request(
-                                "session.stop",
-                                serde_json::json!({"sessionId": session_id}),
-                                SHUTDOWN_RPC_TIMEOUT,
-                            )
-                            .await;
-                    });
-                }
-            }
-        }
-        K::Export => {
-            if let Some(session_id) = app.session_id.clone() {
-                if app.export_result.is_none()
-                    && matches!(app.phase, shiina::app::SessionPhase::Finished(_))
-                {
-                    let client = client.clone();
-                    let tx = ui_tx.clone();
-                    tokio::spawn(async move {
-                        let result = client
-                            .request(
-                                "session.export",
-                                serde_json::json!({"sessionId": session_id, "format": "md"}),
-                                QUERY_TIMEOUT,
-                            )
-                            .await;
-                        let view = match result {
-                            Ok(v) => shiina::app::ExportResultView {
-                                path: v
-                                    .get("path")
-                                    .and_then(serde_json::Value::as_str)
-                                    .map(String::from),
-                                error: None,
-                                incomplete: v
-                                    .get("incomplete")
-                                    .and_then(serde_json::Value::as_bool)
-                                    .unwrap_or(false),
-                            },
-                            Err(e) => shiina::app::ExportResultView {
-                                path: None,
-                                error: Some(e.to_string()),
-                                incomplete: false,
-                            },
-                        };
-                        tx.send(UiEvent::Export(view)).await.ok();
-                    });
-                }
-            }
-        }
-        _ => {}
     }
 }
 
@@ -513,7 +517,16 @@ async fn shutdown_sequence(
     child: &mut tokio::process::Child,
     client: shiina::rpc::client::RpcClient,
     app: &mut AppState,
+    force_quit: bool,
 ) -> Result<(), ExitCode> {
+    if force_quit {
+        drop(client);
+        let status = terminate_worker_force(child).await;
+        return match status {
+            Some(_) => Ok(()),
+            None => Err(ExitCode::from(1)),
+        };
+    }
     if let Some(session_id) = app.session_id.clone() {
         if matches!(app.phase, SessionPhase::Running | SessionPhase::Starting) {
             let stop = client

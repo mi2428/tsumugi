@@ -39,5 +39,5 @@ cargo build -p shiina --features mock
 Common options: `--theme auto|mocha|latte` (also `SHIINA_THEME` or
 `~/.config/shiina/config.toml`), `--fps 15|30|60`, `--reduced-motion`, and
 `--diarization streaming` (EXPERIMENTAL; enables the SPEAKERS panel with
-speaker talk-time stats; the real worker computes a real vDSP FFT and
-reports `spectrum: true`, so the AUDIO panel shows live frequency bins).
+speaker talk-time stats). Sessions start automatically. The AUDIO pane shows
+power bars for the active FILE/SYSTEM source and the microphone.

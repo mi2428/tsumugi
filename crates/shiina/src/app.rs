@@ -2,21 +2,29 @@
 
 use crate::animation::AudioMeter;
 use crate::rpc::dto::{
-    Capabilities, EndedPayload, SessionConfig, SnapshotResult, SpectrumTelemetry, TelemetryAudio,
-    TelemetryMetrics, TranscriptSegment, WarningPayload,
+    Capabilities, EndedPayload, SessionConfig, SnapshotResult, TelemetryAudio, TelemetryMetrics,
+    TranscriptSegment, WarningPayload,
 };
 use crate::rpc::{client::TelemetrySlot, dto::SourceRecord};
 use crate::theme::Theme;
 use crate::transcript::{SortKey, TranscriptStore};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
+use ratatui::text::Line;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use unicode_width::UnicodeWidthStr;
 
 pub const MAX_WARNINGS: usize = 100;
 pub const STALE_AUDIO_WARN_MS: i64 = 1_000;
 pub const MAX_METRICS_HISTORY: usize = 120;
-pub const SPECTRUM_MAX_BINS: usize = 128;
+pub const MAX_LOG_LINES: usize = 200;
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnState {
@@ -103,19 +111,19 @@ pub struct ExportResultView {
     pub incomplete: bool,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct SpectrumState {
-    pub session_id: String,
-    pub bins: Vec<f64>,
-    pub at_ns: i64,
-    pub last_now: Option<f64>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogKind {
+    Info,
+    Warn,
+    Error,
 }
 
-impl SpectrumState {
-    pub fn is_stale(&self, now: f64) -> bool {
-        self.last_now
-            .is_none_or(|last| now - last > crate::animation::STALE_AFTER_S)
-    }
+#[derive(Debug, Clone)]
+pub struct LogEntry {
+    /// Unix wall-clock seconds when the entry was recorded.
+    pub at: f64,
+    pub kind: LogKind,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +145,14 @@ const WRAP_CACHE_CAP: usize = 4096;
 pub struct TranscriptHit {
     pub area: Rect,
     pub line_to_seg: Vec<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TranscriptCacheKey {
+    pub(crate) epoch: u64,
+    pub(crate) filter: Option<crate::rpc::dto::AudioSourceKind>,
+    pub(crate) selected: Option<String>,
+    pub(crate) wrap_width: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -168,7 +184,6 @@ pub struct AppState {
     pub last_delivery: i64,
     pub needs_resync: bool,
     pub audio: BTreeMap<String, AudioMeter>,
-    pub spectrum: BTreeMap<String, SpectrumState>,
     pub metrics: Option<TelemetryMetrics>,
     pub metrics_history: VecDeque<TelemetryMetrics>,
     pub selected_segment: Option<String>,
@@ -178,6 +193,7 @@ pub struct AppState {
     pub needs_snapshot: bool,
     pub layout_hit: Option<std::rc::Rc<TranscriptHit>>,
     pub warnings: WarningLog,
+    pub log: VecDeque<LogEntry>,
     pub gap_count: u64,
     pub viewport: ViewportState,
     pub modal: Option<ModalKind>,
@@ -187,6 +203,10 @@ pub struct AppState {
     pub stderr_totals: (u64, u64),
     pub wrap_width: u16,
     pub wrap_cache: HashMap<(String, i64, u16), Vec<String>>,
+    pub(crate) transcript_epoch: u64,
+    pub(crate) transcript_lines: Vec<Line<'static>>,
+    pub(crate) transcript_line_to_seg: Vec<Option<String>>,
+    pub(crate) transcript_cache_key: Option<TranscriptCacheKey>,
     pub session_start_wall: Option<String>,
     pub now: f64,
     pub dirty: bool,
@@ -244,7 +264,6 @@ impl AppState {
             last_delivery: 0,
             needs_resync: false,
             audio: BTreeMap::new(),
-            spectrum: BTreeMap::new(),
             metrics: None,
             metrics_history: VecDeque::new(),
             selected_segment: None,
@@ -254,6 +273,7 @@ impl AppState {
             needs_snapshot: false,
             layout_hit: None,
             warnings: WarningLog::default(),
+            log: VecDeque::new(),
             gap_count: 0,
             viewport: ViewportState {
                 follow: true,
@@ -267,6 +287,10 @@ impl AppState {
             stderr_totals: (0, 0),
             wrap_width: 0,
             wrap_cache: HashMap::new(),
+            transcript_epoch: 0,
+            transcript_lines: Vec::new(),
+            transcript_line_to_seg: Vec::new(),
+            transcript_cache_key: None,
             session_start_wall: None,
             now: 0.0,
             dirty: true,
@@ -275,7 +299,7 @@ impl AppState {
         }
     }
 
-    /// ALL -> [SYS] -> [MIC] -> [FILE] (only when file input is present) ->
+    /// ALL -> SYS -> MIC -> FILE (only when file input is present) ->
     /// ALL; hides non-matching segments in the transcript panel. Selection is
     /// by segment id so it survives filters.
     pub fn cycle_transcript_filter(&mut self) {
@@ -285,7 +309,6 @@ impl AppState {
             Some(AudioSourceKind::Remote) => Some(AudioSourceKind::Microphone),
             Some(AudioSourceKind::Microphone) => {
                 let has_file = self.audio.contains_key("file")
-                    || self.spectrum.contains_key("file")
                     || self
                         .transcript
                         .segments()
@@ -298,6 +321,7 @@ impl AppState {
             }
             _ => None,
         };
+        self.invalidate_transcript();
         self.dirty = true;
     }
 
@@ -307,10 +331,15 @@ impl AppState {
                 self.conn = ConnState::Ready;
                 self.mock = mock;
                 self.caps = Some(caps);
+                self.push_log(
+                    LogKind::Info,
+                    format!("connected{}", if mock { " [simulation]" } else { "" }),
+                );
                 self.dirty = true;
             }
             UiEvent::HandshakeFailed(reason) => {
-                self.conn = ConnState::Failed(reason);
+                self.conn = ConnState::Failed(reason.clone());
+                self.push_log(LogKind::Error, format!("handshake failed: {reason}"));
                 self.dirty = true;
             }
             UiEvent::SessionStarted {
@@ -321,6 +350,12 @@ impl AppState {
                 self.session_id = Some(session_id);
                 self.config = config;
                 self.session_start_wall = wall;
+                // The session.start response can beat the first tick; using
+                // zero as the epoch would make the header/log clocks jump to
+                // decades once ticks start.
+                if self.now <= 0.0 {
+                    self.now = unix_now();
+                }
                 self.session_started_at = Some(self.now);
                 self.dropped_frames_total = None;
                 self.needs_snapshot = true;
@@ -331,6 +366,14 @@ impl AppState {
                 if self.phase == SessionPhase::Idle {
                     self.phase = SessionPhase::Starting;
                 }
+                if let Some(cfg) = &self.config {
+                    let route = route_label(&cfg.remote);
+                    let diarization = cfg.diarization.clone();
+                    self.push_log(LogKind::Info, format!("capture: {route}"));
+                    self.push_log(LogKind::Info, format!("diarization: {diarization}"));
+                }
+                let id = self.session_id.as_deref().unwrap_or("?").to_string();
+                self.push_log(LogKind::Info, format!("session {id} started"));
                 self.dirty = true;
             }
             UiEvent::SessionEvent(env) => self.apply_session_event(env),
@@ -345,12 +388,28 @@ impl AppState {
                 if let Some(m) = slot.metrics {
                     self.apply_metrics(&m);
                 }
-                if let Some(s) = slot.spectrum {
-                    self.apply_spectrum(&s);
-                }
             }
             UiEvent::Sources(list) => {
                 self.sources = list;
+                let apps = self
+                    .sources
+                    .iter()
+                    .filter(|s| s.kind == "application")
+                    .count();
+                let inputs = self
+                    .sources
+                    .iter()
+                    .filter(|s| s.kind == "inputDevice" || s.kind == "input-device")
+                    .count();
+                self.push_log(
+                    LogKind::Info,
+                    format!(
+                        "sources: {} (applications {}, inputs {})",
+                        self.sources.len(),
+                        apps,
+                        inputs
+                    ),
+                );
                 self.dirty = true;
             }
             UiEvent::Preflight(p) => {
@@ -361,26 +420,53 @@ impl AppState {
                         source: None,
                         recoverable: true,
                     });
+                    self.push_log(LogKind::Info, "preflight passed");
+                } else {
+                    self.push_log(
+                        LogKind::Warn,
+                        format!("preflight: {} blocker(s)", p.blockers.len()),
+                    );
                 }
                 self.dirty = true;
             }
             UiEvent::Snapshot(snap) => {
+                self.push_log(
+                    LogKind::Info,
+                    format!(
+                        "snapshot loaded: {} (generation {})",
+                        snap.state, snap.generation
+                    ),
+                );
                 self.dropped_frames_total = snap.dropped_frames_total;
                 self.apply_snapshot(snap);
             }
             UiEvent::Mouse(action) => self.apply_mouse(action),
             UiEvent::Export(res) => {
+                match (&res.path, &res.error) {
+                    (Some(path), _) => self.push_log(LogKind::Info, format!("exported: {path}")),
+                    (_, Some(error)) => {
+                        self.push_log(LogKind::Error, format!("export failed: {error}"))
+                    }
+                    _ => self.push_log(LogKind::Info, "export: no result"),
+                }
                 self.export_result = Some(res);
                 self.modal = Some(ModalKind::ExportResult);
                 self.dirty = true;
             }
             UiEvent::StderrTail(tail, totals) => {
+                if self.stderr_totals != totals {
+                    self.push_log(
+                        LogKind::Info,
+                        format!("worker stderr: {} lines / {}B", totals.0, totals.1),
+                    );
+                }
                 self.stderr_tail = tail;
                 self.stderr_totals = totals;
                 self.dirty = true;
             }
             UiEvent::WorkerExited(code) => {
                 self.conn = ConnState::Failed(format!("worker exited with code {code}"));
+                self.push_log(LogKind::Error, format!("worker exited with code {code}"));
                 self.dirty = true;
             }
             UiEvent::Key(action) => self.apply_key(action),
@@ -389,8 +475,12 @@ impl AppState {
                 self.advance_meters(now);
             }
             UiEvent::Resized { width, height } => {
-                self.wrap_width = transcript_width(width, height);
-                self.wrap_cache.clear();
+                let wrap_width = transcript_width(width, height);
+                if wrap_width != self.wrap_width {
+                    self.wrap_width = wrap_width;
+                    self.wrap_cache.clear();
+                    self.invalidate_transcript();
+                }
                 self.dirty = true;
             }
         }
@@ -431,6 +521,7 @@ impl AppState {
             return;
         }
         self.last_delivery = env.delivery_sequence;
+        self.invalidate_transcript();
         let ev = &env.event;
         match ev.event_type.as_str() {
             "state.changed" => {
@@ -441,6 +532,7 @@ impl AppState {
                         "ended" => SessionPhase::Finished(Box::default()),
                         other => SessionPhase::Failed(format!("unknown state {other}")),
                     };
+                    self.push_log(LogKind::Info, format!("state -> {}", p.state));
                     self.dirty = true;
                 }
             }
@@ -473,6 +565,13 @@ impl AppState {
                             p.dropped_frames, p.reason
                         ),
                     );
+                    self.push_log(
+                        LogKind::Warn,
+                        format!(
+                            "audio gap: {} ({} dropped frames)",
+                            p.reason, p.dropped_frames
+                        ),
+                    );
                     self.dirty = true;
                 }
             }
@@ -484,17 +583,23 @@ impl AppState {
                         source: None,
                         recoverable: true,
                     });
+                    self.push_log(
+                        LogKind::Info,
+                        format!("source {}: {} {}", p.action, p.source.as_str(), p.stream_id),
+                    );
                     self.dirty = true;
                 }
             }
             "warning" => {
                 if let Some(p) = ev.as_warning() {
+                    self.push_log(LogKind::Warn, format!("{}: {}", p.code, p.message));
                     self.warnings.push(p);
                     self.dirty = true;
                 }
             }
             "error" => {
                 if let Some(p) = ev.as_error() {
+                    self.push_log(LogKind::Error, format!("{}: {}", p.code, p.message));
                     if p.fatal {
                         let detail = match p.underlying.as_deref() {
                             Some(underlying) => {
@@ -529,6 +634,13 @@ impl AppState {
             }
             "session.ended" => {
                 if let Some(p) = ev.as_ended() {
+                    self.push_log(
+                        LogKind::Info,
+                        format!(
+                            "session ended: {} (final {}, gaps {})",
+                            p.reason, p.final_segment_count, p.gap_count
+                        ),
+                    );
                     self.gap_count = p.gap_count.max(0) as u64;
                     self.phase = SessionPhase::Finished(Box::new(p));
                     self.dirty = true;
@@ -555,23 +667,18 @@ impl AppState {
         self.dirty = true;
     }
 
-    fn apply_spectrum(&mut self, s: &SpectrumTelemetry) {
-        let key = s.source.as_str().to_string();
-        let entry = self.spectrum.entry(key).or_default();
-        // A new session restarts atNs, so identity wins over ordering. Only a
-        // newer frame refreshes `last_now`; resending one must go stale.
-        let new_session = entry.session_id != s.session_id;
-        if new_session || s.at_ns > entry.at_ns || entry.last_now.is_none() {
-            entry.session_id = s.session_id.clone();
-            entry.bins = s
-                .bins
-                .iter()
-                .take(SPECTRUM_MAX_BINS)
-                .map(|v| v.clamp(0.0, 1.0))
-                .collect();
-            entry.at_ns = s.at_ns;
-            entry.last_now = Some(self.now);
+    /// Append one line to the LOG pane tail. Timestamps are absolute
+    /// wall-clock time so startup and session events share one clock.
+    pub fn push_log(&mut self, kind: LogKind, text: impl Into<String>) {
+        let at = if self.now > 0.0 { self.now } else { unix_now() };
+        if self.log.len() >= MAX_LOG_LINES {
+            self.log.pop_front();
         }
+        self.log.push_back(LogEntry {
+            at,
+            kind,
+            text: text.into(),
+        });
         self.dirty = true;
     }
 
@@ -604,6 +711,7 @@ impl AppState {
                     } else {
                         self.selected_segment = None;
                     }
+                    self.invalidate_transcript();
                 }
             }
         }
@@ -685,8 +793,13 @@ impl AppState {
         self.last_delivery = snap.delivery_baseline;
         self.transcript.apply_snapshot(snap.segments);
         self.wrap_cache.clear();
+        self.invalidate_transcript();
         self.needs_resync = false;
         self.dirty = true;
+    }
+
+    pub(crate) fn invalidate_transcript(&mut self) {
+        self.transcript_epoch = self.transcript_epoch.wrapping_add(1);
     }
 
     pub(crate) fn cache_wrapped(&mut self, key: (String, i64, u16), lines: Vec<String>) {
@@ -788,8 +901,6 @@ impl AppState {
                 self.viewport.scroll_back = 0;
                 self.dirty = true;
             }
-            K::Start => {}
-            K::Stop => {}
             K::Export => {}
             K::ModalNext => {
                 self.modal_cursor = self.modal_cursor.saturating_add(1);
@@ -816,6 +927,17 @@ impl AppState {
             .get(source)
             .map(|m| m.is_stale(self.now))
             .unwrap_or(true)
+    }
+}
+
+pub fn route_label(selection: &crate::rpc::dto::CaptureSelection) -> String {
+    use crate::rpc::dto::CaptureSelection;
+    match selection {
+        CaptureSelection::BundleId { bundle_id } => format!("app {bundle_id}"),
+        CaptureSelection::ProcessIds { process_ids } => format!("pids {process_ids:?}"),
+        CaptureSelection::SystemWide => "system-wide".to_string(),
+        CaptureSelection::InputDevice { uid } => format!("device {uid}"),
+        CaptureSelection::File { path, .. } => format!("file {path}"),
     }
 }
 

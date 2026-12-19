@@ -1,9 +1,7 @@
-use shiina::app::{AppState, ModalKind, SessionPhase, UiEvent};
-use shiina::rpc::client::TelemetrySlot;
+use shiina::app::{AppState, LogKind, ModalKind, SessionPhase, UiEvent, MAX_LOG_LINES};
 use shiina::rpc::dto::{
     AudioSourceKind, Capabilities, EndedPayload, GapPayload, SessionEventEnvelope, SnapshotResult,
-    SpeakerAttribution, SpeakerKind, SpectrumTelemetry, TelemetryAudio, TimeSpan,
-    TranscriptSegment,
+    SpeakerAttribution, SpeakerKind, TelemetryAudio, TimeSpan, TranscriptSegment,
 };
 use shiina::transcript::MAX_SEGMENTS;
 
@@ -381,48 +379,19 @@ fn telemetry_drives_meter_and_stale_marks() {
 }
 
 #[test]
-fn spectrum_duplicates_go_stale_and_new_session_resets() {
+fn log_keeps_a_bounded_tail() {
     let mut app = started_app();
-    let frame = SpectrumTelemetry {
-        session_id: "sess".to_string(),
-        stream_id: "st".to_string(),
-        source: AudioSourceKind::Remote,
-        at_ns: 100,
-        bins: vec![0.5],
-    };
-    app.now = 10.0;
-    app.reduce(UiEvent::TelemetrySlot(TelemetrySlot {
-        spectrum: Some(frame.clone()),
-        ..Default::default()
-    }));
-    let state = app.spectrum.get("remote").unwrap();
-    assert_eq!(state.bins, vec![0.5]);
-    assert!(!state.is_stale(10.0));
-
-    // A resend of the same atNs must not keep a frozen capture looking live.
-    app.now = 12.0;
-    app.reduce(UiEvent::TelemetrySlot(TelemetrySlot {
-        spectrum: Some(frame),
-        ..Default::default()
-    }));
-    assert!(app.spectrum.get("remote").unwrap().is_stale(12.0));
-
-    // The next session restarts atNs at 0; identity, not ordering, accepts it.
-    app.now = 13.0;
-    app.reduce(UiEvent::TelemetrySlot(TelemetrySlot {
-        spectrum: Some(SpectrumTelemetry {
-            session_id: "sess2".to_string(),
-            stream_id: "st".to_string(),
-            source: AudioSourceKind::Remote,
-            at_ns: 0,
-            bins: vec![0.25],
-        }),
-        ..Default::default()
-    }));
-    let state = app.spectrum.get("remote").unwrap();
-    assert_eq!(state.session_id, "sess2");
-    assert_eq!(state.bins, vec![0.25]);
-    assert!(!state.is_stale(13.0));
+    assert!(app.log.iter().any(|e| e.text.contains("connected")));
+    assert!(app.log.iter().any(|e| e.text.contains("session")));
+    assert!(
+        app.log.iter().all(|e| e.at > 1_000_000_000.0),
+        "log timestamps must be absolute wall-clock seconds"
+    );
+    for i in 0..MAX_LOG_LINES + 20 {
+        app.push_log(LogKind::Info, format!("line {i}"));
+    }
+    assert_eq!(app.log.len(), MAX_LOG_LINES);
+    assert!(app.log.back().unwrap().text.ends_with("line 219"));
 }
 
 #[test]

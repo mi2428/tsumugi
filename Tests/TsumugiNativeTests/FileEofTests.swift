@@ -83,4 +83,51 @@ final class FileEofTests: XCTestCase {
         let snapshot = await session.snapshot()
         XCTAssertEqual(snapshot.state, .finished)
     }
+
+    /// The EOF path must drain queued audio and deliver the final ASR result
+    /// before sessionEnded; cancelling the worker at detach drops the tail.
+    func testFileEofDrainsFinalResultBeforeSessionEnded() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tsumugi-eof-final-\(UUID().uuidString).caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try writeSample(to: url)
+
+        let support = SpeechSupportReport(
+            locales: [
+                .init(
+                    identifier: "ja-JP", assetsInstalled: true, assetInstallRequired: false,
+                    directlySupported: true, equivalentLocales: [])
+            ], detail: nil)
+        // The fake backend fires this after the 10th 50 ms chunk (0.5 s file),
+        // i.e. exactly at EOF.
+        let final = ASRResult(
+            source: .file, streamID: UUID(), epoch: 0,
+            range: TimeSpan(startNs: 180_000_000, endNs: 400_000_000),
+            text: "最後の結果", isFinal: true)
+        let components = SessionComponents(
+            remoteCapture: FileAudioCapture(pace: .asFastAsPossible), micCapture: nil,
+            speech: FakeSpeechBackend(scriptedResults: [final], supportReport: support),
+            diarization: nil, journal: nil, clock: FakeClock())
+        let session = TsumugiFactory.makeSession(
+            components: components,
+            configuration: SessionConfiguration(
+                localeIdentifier: "ja-JP", remote: .file(url),
+                storage: StoragePolicy(mode: .memoryOnly)))
+        try await session.prepare()
+        let subscription = await session.subscribe()
+        try await session.start()
+
+        let ended = await withTimeout(seconds: 5) {
+            for await event in subscription.events {
+                if case .sessionEnded = event.payload { return event }
+            }
+            return nil
+        }
+        XCTAssertNotNil(ended, "session did not end after file EOF")
+        let snapshot = await session.snapshot()
+        XCTAssertEqual(snapshot.state, .finished)
+        XCTAssertTrue(
+            snapshot.finalSegments.contains { $0.text == "最後の結果" },
+            "final result was not drained before sessionEnded: \(snapshot.finalSegments.map(\.text))")
+    }
 }

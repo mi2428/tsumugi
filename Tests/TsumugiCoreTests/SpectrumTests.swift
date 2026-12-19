@@ -96,6 +96,25 @@ final class SpectrumTests: XCTestCase {
         }
     }
 
+    /// Normal speech is far below full scale; the analyzer must still emit
+    /// non-zero bins (the TUI scales them separately).
+    func testLowAmplitudeToneIsNonZero() {
+        let sampleRate = 48000.0
+        let frames = 4096
+        var samples = [Float](repeating: 0, count: frames)
+        let omega = Float(2 * Double.pi * 1000 / sampleRate)
+        for frame in 0..<frames {
+            samples[frame] = 0.03 * sin(omega * Float(frame))
+        }
+
+        withSpectrum(samples, sampleRate: sampleRate) { bins in
+            let peak = bins.max() ?? 0
+            let peakIndex = bins.firstIndex(of: peak) ?? -1
+            XCTAssertEqual(peakIndex, 2, "1 kHz peaked in band \(peakIndex)")
+            XCTAssertGreaterThan(peak, 0.01)
+        }
+    }
+
     func testSilenceYieldsNearZeroBins() {
         withSpectrum([Float](repeating: 0, count: 4096), sampleRate: 48000) { bins in
             XCTAssertEqual(bins.count, 64)

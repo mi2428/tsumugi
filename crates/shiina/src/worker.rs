@@ -118,6 +118,19 @@ pub async fn terminate_worker(child: &mut Child) -> Option<std::process::ExitSta
     }
 }
 
+/// Force quit: signal immediately, then kill if the worker does not exit in
+/// a fraction of a second. Ctrl-C must not wait for the graceful drain.
+pub async fn terminate_worker_force(child: &mut Child) -> Option<std::process::ExitStatus> {
+    send_sigterm(child.id());
+    match tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
+        Ok(Ok(status)) => Some(status),
+        _ => {
+            let _ = child.start_kill();
+            child.wait().await.ok()
+        }
+    }
+}
+
 fn send_sigterm(pid: Option<u32>) {
     if let Some(pid) = pid {
         unsafe {

@@ -41,6 +41,8 @@ pub struct Theme {
 
     pub border: Color,
     pub border_active: Color,
+    /// Catppuccin mauve: transcript pane border and title.
+    pub transcript_border: Color,
     pub accent: Color,
     pub selection_bg: Color,
     pub selection_fg: Color,
@@ -57,13 +59,6 @@ pub struct Theme {
     pub clipping: Color,
     pub peak_hold: Color,
     pub stale: Color,
-    /// Level chart area fill under the RMS line (dim surface on both themes).
-    pub level_fill: Color,
-
-    pub header_fg: Color,
-    pub header_bg: Color,
-    pub header_sim_fg: Color,
-    pub header_sim_bg: Color,
 
     // Source badges on the wire map remote→SYS, microphone→MIC, file→FILE.
     pub badge_sys_fg: Color,
@@ -102,6 +97,7 @@ impl Theme {
             faint: rgb(0x6c7086),
             border: rgb(0x45475a),
             border_active: rgb(0xb4befe),
+            transcript_border: rgb(0xcba6f7),
             accent: rgb(0xb4befe),
             selection_bg: rgb(0x585b70),
             selection_fg: rgb(0xcdd6f4),
@@ -116,11 +112,6 @@ impl Theme {
             clipping: rgb(0xf38ba8),
             peak_hold: rgb(0xf5e0dc),
             stale: rgb(0x6c7086),
-            level_fill: rgb(0x3a3e54),
-            header_fg: rgb(0x11111b),
-            header_bg: rgb(0xb4befe),
-            header_sim_fg: rgb(0x11111b),
-            header_sim_bg: rgb(0xfab387),
             badge_sys_fg: rgb(0x11111b),
             badge_sys_bg: rgb(0x74c7ec),
             badge_mic_fg: rgb(0x11111b),
@@ -147,6 +138,7 @@ impl Theme {
             faint: rgb(0x9ca0b0),
             border: rgb(0xbcc0cc),
             border_active: rgb(0x7287fd),
+            transcript_border: rgb(0x8839ef),
             accent: rgb(0x7287fd),
             selection_bg: rgb(0xacb0be),
             selection_fg: rgb(0x4c4f69),
@@ -161,11 +153,6 @@ impl Theme {
             clipping: rgb(0xd20f39),
             peak_hold: rgb(0xdc8a78),
             stale: rgb(0x9ca0b0),
-            level_fill: rgb(0xcdd2dc),
-            header_fg: rgb(0xdce0e8),
-            header_bg: rgb(0x7287fd),
-            header_sim_fg: rgb(0xdce0e8),
-            header_sim_bg: rgb(0xfe640b),
             badge_sys_fg: rgb(0xdce0e8),
             badge_sys_bg: rgb(0x209fb5),
             badge_mic_fg: rgb(0xdce0e8),

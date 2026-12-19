@@ -199,7 +199,9 @@ public actor Session {
         guard state == .running || state == .preparing else { return }
         state = .stopping
         await emit(.stateChanged(.stopping, reason: .stopRequested))
-        await teardown(reason: reason, incomplete: false)
+        // File EOF must drain the ring and emit the final ASR results before
+        // the session ends; a consumer stop can discard the tail immediately.
+        await teardown(reason: reason, incomplete: false, graceful: reason == .fileEof)
         state = .finished
         await emit(.stateChanged(.finished, reason: .finished))
         hub.finishAll()
@@ -354,17 +356,31 @@ public actor Session {
         hub.finishAll()
     }
 
-    private func teardown(reason: EndReason, incomplete: Bool) async {
+    private func teardown(
+        reason: EndReason, incomplete: Bool, graceful: Bool = false
+    ) async {
         guard !ended else { return }
         ended = incomplete
         runState.beginDrain()
-        for task in workerTasks { task.cancel() }
         for box in pipelines { await box.pipeline.capture.stop() }
         // Pump tasks are NOT cancelled: they drain their streams (final
         // diarization updates arrive via stream.finish during the worker
         // drain) and end on their own; the withTimeout guards below bound
         // pathological cases.
-        for task in workerTasks { _ = await withTimeout(seconds: 5) { await task.value } }
+        if graceful {
+            // Let each worker empty its ring and finish the ASR stream so the
+            // final transcript is emitted before sessionEnded.
+            for task in workerTasks {
+                let drained = await withTimeout(seconds: 5) {
+                    await task.value
+                    return true
+                }
+                if drained == nil { task.cancel() }
+            }
+        } else {
+            for task in workerTasks { task.cancel() }
+            for task in workerTasks { _ = await withTimeout(seconds: 5) { await task.value } }
+        }
         for task in pumpTasks { _ = await withTimeout(seconds: 8) { await task.value } }
         if let journal = components.journal, journalHealthy {
             try? await journal.flush()

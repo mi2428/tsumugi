@@ -19,6 +19,8 @@ pub struct AudioMeter {
     pub display: f64,
     pub peak: f64,
     pub peak_hold_until: Option<f64>,
+    /// Latest finite RMS reading in dBFS, kept for the numeric readout.
+    pub last_rms_dbfs: Option<f64>,
     /// Sticky: once the signal touches full scale, keep the clip flag until
     /// the meter is reset with a new session.
     pub clipped: bool,
@@ -34,6 +36,7 @@ impl Default for AudioMeter {
             display: 0.0,
             peak: 0.0,
             peak_hold_until: None,
+            last_rms_dbfs: None,
             clipped: false,
             last_sample_now: None,
             last_at_ns: None,
@@ -69,6 +72,9 @@ impl AudioMeter {
         }
         self.last_at_ns = Some(at_ns);
         self.last_sample_now = Some(now);
+        if let Some(db) = rms_dbfs.filter(|db| db.is_finite()) {
+            self.last_rms_dbfs = Some(db);
+        }
         if let Some(t) = map_dbfs(rms_dbfs) {
             self.target = t;
         }

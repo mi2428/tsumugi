@@ -3,10 +3,9 @@ use ratatui::backend::TestBackend;
 use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
 use shiina::app::{AppState, UiEvent};
-use shiina::rpc::client::TelemetrySlot;
 use shiina::rpc::dto::{
     AudioSourceKind, Capabilities, CaptureSelection, SessionConfig, SpeakerAttribution,
-    SpeakerKind, SpectrumTelemetry, StorageConfig, TelemetryAudio, TimeSpan, TranscriptSegment,
+    SpeakerKind, StorageConfig, TelemetryAudio, TimeSpan, TranscriptSegment,
 };
 
 const DIM: Color = Color::Rgb(166, 173, 200);
@@ -148,14 +147,24 @@ fn draw_at(width: u16, height: u16) -> (Terminal<TestBackend>, String) {
 
 #[test]
 fn renders_at_100x30() {
-    let (_t, text) = draw_at(100, 30);
+    let (t, text) = draw_at(100, 30);
     let flat = compact(&text);
-    assert!(text.contains("SIMULATION"), "mock badge missing:\n{text}");
+    assert!(
+        last_nonempty_line(&text).starts_with(" 00:00:00"),
+        "status time missing:\n{text}"
+    );
     assert!(text.contains("SYSTEM"), "SYSTEM panel missing:\n{text}");
     assert!(text.contains("MIC"), "MIC panel missing:\n{text}");
     assert!(!text.contains("REMOTE"), "legacy REMOTE label:\n{text}");
-    assert!(!compact(&text).contains("[ME]"), "legacy ME label:\n{text}");
-    assert!(text.contains("[SYS]"), "source badge missing:\n{text}");
+    assert!(
+        !text.contains("[SYS]"),
+        "badge brackets must be gone:\n{text}"
+    );
+    let transcript_y = find_text(&t, "TRANSCRIPT").expect("transcript pane").1;
+    assert!(
+        find_text_from(&t, "SYS", transcript_y + 1).is_some(),
+        "source badge missing:\n{text}"
+    );
     assert!(
         text.contains("TRANSCRIPT"),
         "transcript block missing:\n{text}"
@@ -173,7 +182,27 @@ fn renders_at_100x30() {
         !text.chars().any(|c| c.is_control() && c != '\n'),
         "control chars must be sanitized away"
     );
-    assert!(text.contains("q:quit"), "key hints missing:\n{text}");
+    assert!(
+        !text.contains("q:quit"),
+        "key legend must be gone from the main screen:\n{text}"
+    );
+    let status = text
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .expect("status bar row");
+    assert!(
+        status.trim_end().ends_with("segments 3"),
+        "live segment counter missing or not right-aligned:\n{status}"
+    );
+    for placeholder in [
+        "ja-JP", "ready", "running", "lag", "queue", "dropped", "gaps", "warnings",
+    ] {
+        assert!(
+            !status.contains(placeholder),
+            "status bar must not show placeholder/static {placeholder}:\n{status}"
+        );
+    }
 }
 
 #[test]
@@ -196,7 +225,7 @@ fn transcript_source_filter_hides_other_source() {
     terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let text = buffer_to_string(&terminal);
     assert!(
-        text.contains("TRANSCRIPT [SYS]"),
+        text.contains("TRANSCRIPT SYS"),
         "filter title missing:\n{text}"
     );
     assert!(
@@ -214,7 +243,7 @@ fn transcript_source_filter_hides_other_source() {
     terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let text2 = buffer_to_string(&terminal);
     assert!(
-        text2.contains("TRANSCRIPT [MIC]"),
+        text2.contains("TRANSCRIPT MIC"),
         "MIC filter title missing:\n{text2}"
     );
     assert!(
@@ -233,7 +262,7 @@ fn transcript_source_filter_hides_other_source() {
     terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let text3 = buffer_to_string(&terminal);
     assert!(
-        text3.contains("TRANSCRIPT") && !text3.contains("TRANSCRIPT ["),
+        text3.contains("TRANSCRIPT") && !text3.contains("TRANSCRIPT SYS"),
         "unfiltered title expected:\n{text3}"
     );
     assert!(compact(&text3).contains("おはようございます"));
@@ -347,18 +376,10 @@ fn partial_and_final_segments_have_distinct_styles() {
 }
 
 #[test]
-fn canvas_is_fully_painted_with_theme_background() {
-    for (name, theme, bg) in [
-        (
-            "mocha",
-            shiina::theme::Theme::mocha(),
-            Color::Rgb(30, 30, 46),
-        ),
-        (
-            "latte",
-            shiina::theme::Theme::latte(),
-            Color::Rgb(239, 241, 245),
-        ),
+fn canvas_background_is_left_to_the_terminal() {
+    for (name, theme) in [
+        ("mocha", shiina::theme::Theme::mocha()),
+        ("latte", shiina::theme::Theme::latte()),
     ] {
         let mut app = AppState::new("ja-JP".to_string(), false, 30, theme);
         app.reduce(UiEvent::HandshakeOk {
@@ -373,26 +394,25 @@ fn canvas_is_fully_painted_with_theme_background() {
         app.dirty = true;
         let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
         t.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
-        for y in 0..24u16 {
-            for x in 0..80u16 {
-                let c = t.backend().buffer().cell((x, y)).unwrap();
-                assert_ne!(
-                    c.bg,
-                    Color::Reset,
-                    "{name}: cell {x},{y} fell back to the terminal default"
-                );
-            }
-        }
-        // The panel interiors carry the theme bg (spot-check one blank cell).
-        let c = t.backend().buffer().cell((79, 23)).unwrap();
-        assert_eq!(c.bg, bg, "{name}: canvas bg mismatch");
+        let blank = t.backend().buffer().cell((40, 10)).unwrap();
+        assert_eq!(
+            blank.bg,
+            Color::Reset,
+            "{name}: canvas must not paint the terminal background"
+        );
+        let status = t.backend().buffer().cell((79, 23)).unwrap();
+        assert_eq!(
+            status.bg,
+            Color::Reset,
+            "{name}: status bar must be transparent"
+        );
     }
 }
 
 #[test]
 fn renders_at_80x24() {
     let (_t, text) = draw_at(80, 24);
-    assert!(text.contains("SIMULATION"));
+    assert!(last_nonempty_line(&text).starts_with(" 00:00:00"));
     assert!(compact(&text).contains("おはようございます。"));
 }
 
@@ -400,8 +420,8 @@ fn renders_at_80x24() {
 fn renders_at_60x16() {
     let (_t, text) = draw_at(60, 16);
     assert!(
-        text.contains("SIMULATION"),
-        "badge should survive small sizes:\n{text}"
+        last_nonempty_line(&text).starts_with(" 00:00:00"),
+        "status time should survive small sizes:\n{text}"
     );
     assert!(
         text.contains("Speaker 01"),
@@ -487,6 +507,30 @@ fn find_text(t: &Terminal<TestBackend>, needle: &str) -> Option<(u16, u16)> {
     None
 }
 
+fn find_text_from(t: &Terminal<TestBackend>, needle: &str, min_y: u16) -> Option<(u16, u16)> {
+    let area = t.backend().size().unwrap();
+    for y in min_y..area.height {
+        let mut row = String::new();
+        for x in 0..area.width {
+            if let Some(c) = t.backend().buffer().cell((x, y)) {
+                row.push_str(c.symbol());
+            }
+        }
+        if let Some(byte) = row.find(needle) {
+            let col = row[..byte].chars().count() as u16;
+            return Some((col, y));
+        }
+    }
+    None
+}
+
+fn last_nonempty_line(text: &str) -> &str {
+    text.lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .expect("at least one non-empty line")
+}
+
 fn find_all_symbols(t: &Terminal<TestBackend>, symbol: &str) -> Vec<(u16, u16)> {
     let area = t.backend().size().unwrap();
     let mut hits = Vec::new();
@@ -538,8 +582,9 @@ fn final_text_cells_use_plain_fg_without_italic() {
 #[test]
 fn source_badge_cells_use_badge_colors() {
     let (t, _text) = draw_at(100, 30);
-    let (x, y) = find_text(&t, "[SYS]").expect("[SYS] badge");
-    for dx in 0..5u16 {
+    let transcript_y = find_text(&t, "TRANSCRIPT").expect("transcript pane").1;
+    let (x, y) = find_text_from(&t, "SYS", transcript_y + 1).expect("SYS badge");
+    for dx in 0..3u16 {
         let (fg, bg, _modifier) = cell_at(&t, x + dx, y);
         assert_eq!(fg, BADGE_SYS_FG, "badge fg at dx={dx}");
         assert_eq!(bg, BADGE_SYS_BG, "badge bg at dx={dx}");
@@ -559,6 +604,377 @@ fn speaker_label_cells_use_speaker_color_and_bold() {
 }
 
 #[test]
+fn main_layout_is_audio_transcript_status() {
+    let (t, text) = draw_at(100, 40);
+    let audio_y = find_text(&t, "AUDIO").expect("AUDIO pane").1;
+    let transcript_y = find_text(&t, "TRANSCRIPT").expect("TRANSCRIPT pane").1;
+    assert!(
+        audio_y < transcript_y,
+        "panes must stack AUDIO -> TRANSCRIPT: {audio_y}, {transcript_y}"
+    );
+    assert!(
+        find_text(&t, "LOG").is_none(),
+        "LOG pane must be gone:\n{text}"
+    );
+    assert!(
+        !text.contains("SOURCES"),
+        "SOURCES pane must be gone:\n{text}"
+    );
+    assert!(
+        !text.contains("SPEAKERS"),
+        "SPEAKERS pane must be gone:\n{text}"
+    );
+    assert!(
+        transcript_y == audio_y + 4,
+        "AUDIO must be four rows (two meters plus borders): {audio_y} -> {transcript_y}"
+    );
+    assert!(
+        !text.contains("diag lag"),
+        "cryptic diagnostics footer must be gone:\n{text}"
+    );
+}
+
+#[test]
+fn transcript_pane_border_and_title_are_mauve() {
+    let (t, _text) = draw_at(100, 40);
+    let theme = shiina::theme::Theme::mocha();
+    let (x, y) = find_text(&t, "TRANSCRIPT").expect("transcript title");
+    let (title_fg, _bg, _) = cell_at(&t, x, y);
+    assert_eq!(
+        title_fg, theme.transcript_border,
+        "transcript title must use Catppuccin mauve"
+    );
+    let (border_fg, _bg, _) = cell_at(&t, 0, y);
+    assert_eq!(
+        border_fg, theme.transcript_border,
+        "transcript border must use Catppuccin mauve"
+    );
+}
+
+#[test]
+fn audio_pane_and_status_bar_use_transcript_timestamp_color() {
+    let (t, text) = draw_at(100, 40);
+    let theme = shiina::theme::Theme::mocha();
+    let (ts_x, ts_y) = find_text(&t, "00:00:00").expect("transcript timestamp");
+    let (ts_fg, _bg, _) = cell_at(&t, ts_x, ts_y);
+    assert_eq!(
+        ts_fg, theme.dim,
+        "transcript timestamp must remain the base dim role"
+    );
+
+    let (x, y) = find_text(&t, "AUDIO").expect("audio title");
+    let (title_fg, _bg, modifier) = cell_at(&t, x, y);
+    assert_eq!(
+        title_fg, theme.dim,
+        "AUDIO title must use the transcript timestamp color"
+    );
+    assert!(
+        !modifier.contains(Modifier::BOLD),
+        "AUDIO title must not be emphasized"
+    );
+    let (border_fg, _bg, _) = cell_at(&t, 0, y);
+    assert_eq!(
+        border_fg, theme.dim,
+        "AUDIO border must use the transcript timestamp color"
+    );
+
+    let area = t.backend().size().unwrap();
+    let status_y = area.height - 1;
+    let status_line = last_nonempty_line(&text);
+    assert!(
+        status_line.starts_with(" 00:00:00"),
+        "status must show the clock without a label:\n{status_line}"
+    );
+    let (fg, bg, modifier) = cell_at(&t, 1, status_y);
+    assert_eq!(
+        fg, theme.dim,
+        "status bar text must use the transcript timestamp color"
+    );
+    assert_eq!(bg, Color::Reset, "status bar must not paint a background");
+    assert!(!modifier.contains(Modifier::BOLD));
+    assert_eq!(
+        t.backend().buffer().cell((0, status_y)).unwrap().symbol(),
+        " ",
+        "left padding cell must stay blank"
+    );
+    assert_eq!(
+        t.backend()
+            .buffer()
+            .cell((area.width - 1, status_y))
+            .unwrap()
+            .symbol(),
+        " ",
+        "right padding cell must stay blank"
+    );
+    let (seg_x, _) = find_text(&t, "segments 3").expect("segments counter");
+    assert_eq!(
+        seg_x as usize + "segments 3".len(),
+        area.width as usize - 1,
+        "right-aligned text must stop one cell before the edge"
+    );
+}
+
+#[test]
+fn status_bar_shows_abnormal_connection_state() {
+    let mut app = app_with_transcript();
+    app.reduce(UiEvent::WorkerExited(7));
+    app.reduce(UiEvent::Resized {
+        width: 100,
+        height: 40,
+    });
+    app.dirty = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let text = buffer_to_string(&terminal);
+    let status = text
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .expect("status bar row");
+    assert!(
+        status.contains("FAILED") && status.trim_end().ends_with("segments 3"),
+        "abnormal connection state must remain visible:\n{status}"
+    );
+}
+
+#[test]
+fn audio_meter_shows_rms_db_beside_the_percent() {
+    let (_t, text) = draw_at(100, 40);
+    assert!(
+        text.contains("-20.0dB"),
+        "AUDIO meter must show the RMS dBFS value:\n{text}"
+    );
+}
+
+#[test]
+fn wide_transcript_inlines_the_label_and_first_line() {
+    let (_t, text) = draw_at(100, 40);
+    let row = text
+        .lines()
+        .find(|line| line.contains("SYS") && line.contains("00:00:00"))
+        .expect("SYS label row");
+    let flat = compact(row);
+    assert!(
+        flat.contains("00:00:00") && flat.contains("おはようございます。"),
+        "wide terminal should keep timestamp, badge, and text on one line:\n{flat}"
+    );
+    assert!(
+        row.matches(':').count() >= 4,
+        "label must include elapsed and wall-clock timestamps:\n{row}"
+    );
+    assert!(
+        flat.contains("1.0s"),
+        "label must include the segment duration:\n{flat}"
+    );
+}
+
+#[test]
+fn wrapped_inline_text_hangs_under_the_body_column() {
+    let mut app = app_with_transcript();
+    let mut long = seg(
+        "wrap-long",
+        1,
+        10_000_000_000,
+        "START word word word word word word word word word word word ZZZEND",
+        true,
+    );
+    long.time.end_ns = long.time.start_ns + 2_000_000_000;
+    app.reduce(UiEvent::SessionEvent(envelope_with(long)));
+    app.reduce(UiEvent::Resized {
+        width: 100,
+        height: 40,
+    });
+    app.dirty = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let (start_x, _) = find_text(&terminal, "START").expect("first body line");
+    let (_, end_y) = find_text(&terminal, "ZZZEND").expect("wrapped body line");
+    let area = terminal.backend().size().unwrap();
+    let first_x = (1..area.width - 1)
+        .find(|&x| {
+            terminal
+                .backend()
+                .buffer()
+                .cell((x, end_y))
+                .is_some_and(|c| c.symbol() != " ")
+        })
+        .expect("wrapped line content");
+    assert_eq!(
+        first_x, start_x,
+        "wrapped text must hang under the body column, not the timestamp column"
+    );
+}
+
+#[test]
+fn narrow_transcript_keeps_the_separate_label_line() {
+    let (_t, text) = draw_at(40, 30);
+    let row = text
+        .lines()
+        .find(|line| line.contains("SYS") && line.contains("00:00:00"))
+        .expect("SYS label row");
+    assert!(
+        !compact(row).contains("おはようございます。"),
+        "narrow terminal should keep the label line separate:\n{}",
+        compact(row)
+    );
+}
+
+#[test]
+fn meter_track_is_a_surface_background_without_dots() {
+    let (t, _text) = draw_at(100, 40);
+    let (x, y) = find_text(&t, "MIC").expect("MIC meter");
+    let (_fg, bg, _) = cell_at(&t, x + 10, y);
+    assert_eq!(
+        bg,
+        shiina::theme::Theme::mocha().surface,
+        "meter track must use the surface background"
+    );
+    let area = t.backend().size().unwrap();
+    for col in 0..area.width {
+        if let Some(c) = t.backend().buffer().cell((col, y)) {
+            assert_ne!(c.symbol(), "░", "power meter must not use dot glyphs");
+        }
+    }
+}
+
+#[test]
+fn transcript_scrollback_moves_the_visible_window() {
+    let mut app = app_with_transcript();
+    for i in 0..60usize {
+        let segment = seg(
+            &format!("scroll{i}"),
+            1,
+            20_000_000_000 + i as i64 * 1_000_000_000,
+            &format!("スクロール発話 {i}"),
+            true,
+        );
+        app.reduce(UiEvent::SessionEvent(envelope_with(segment)));
+    }
+    app.reduce(UiEvent::Resized {
+        width: 100,
+        height: 40,
+    });
+    app.reduce(UiEvent::Tick(1.0));
+    app.dirty = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let bottom = buffer_to_string(&terminal);
+    assert!(
+        compact(&bottom).contains("スクロール発話59"),
+        "newest segment should be visible in follow mode:\n{bottom}"
+    );
+
+    for _ in 0..20 {
+        app.reduce(UiEvent::Key(shiina::ui::keys::KeyAction::ScrollUp));
+    }
+    app.dirty = true;
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let scrolled = buffer_to_string(&terminal);
+    assert!(!app.viewport.follow, "scroll must leave follow mode");
+    assert_eq!(app.viewport.scroll_back, 20);
+    assert!(
+        !compact(&scrolled).contains("スクロール発話59"),
+        "newest segment should be scrolled out:\n{scrolled}"
+    );
+    assert!(
+        !compact(&scrolled).contains("スクロール発話58"),
+        "second newest segment should be scrolled out:\n{scrolled}"
+    );
+
+    app.reduce(UiEvent::Key(shiina::ui::keys::KeyAction::Bottom));
+    app.dirty = true;
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    assert!(app.viewport.follow, "End must return to follow mode");
+    let ended = buffer_to_string(&terminal);
+    assert!(
+        compact(&ended).contains("スクロール発話59"),
+        "End should show the newest segment:\n{ended}"
+    );
+}
+
+#[test]
+fn scroll_down_after_overscroll_responds_immediately() {
+    let mut app = app_with_transcript();
+    for i in 0..60usize {
+        let segment = seg(
+            &format!("overscroll{i}"),
+            1,
+            20_000_000_000 + i as i64 * 1_000_000_000,
+            &format!("オーバースクロール {i}"),
+            true,
+        );
+        app.reduce(UiEvent::SessionEvent(envelope_with(segment)));
+    }
+    app.reduce(UiEvent::Resized {
+        width: 100,
+        height: 40,
+    });
+    app.dirty = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+
+    // Top used to leave scroll_back at usize::MAX; repeated ups at the top
+    // accumulated as well. The render pass must clamp to the real scroll
+    // range so the next down moves the viewport.
+    app.reduce(UiEvent::Key(shiina::ui::keys::KeyAction::Top));
+    app.dirty = true;
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let top = app.viewport.scroll_back;
+    assert!(
+        top < 10_000,
+        "overscroll must clamp to the transcript length, got {top}"
+    );
+    for _ in 0..20 {
+        app.reduce(UiEvent::Key(shiina::ui::keys::KeyAction::ScrollUp));
+        app.dirty = true;
+        terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    }
+    assert_eq!(
+        app.viewport.scroll_back, top,
+        "scrolling up at the top must not accumulate invisible overscroll"
+    );
+
+    app.reduce(UiEvent::Key(shiina::ui::keys::KeyAction::ScrollDown));
+    app.dirty = true;
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    assert_eq!(
+        app.viewport.scroll_back,
+        top - 1,
+        "one scroll-down must move one line immediately"
+    );
+}
+
+#[test]
+fn transcript_columns_align_for_different_durations() {
+    let mut app = app_with_transcript();
+    let mut short = seg("align-short", 1, 10_000_000_000, "ALIGN-SHORT", true);
+    short.source = AudioSourceKind::File;
+    short.time.end_ns = short.time.start_ns + 1_000_000_000;
+    let mut long = seg("align-long", 1, 20_000_000_000, "ALIGN-LONG", true);
+    long.time.end_ns = long.time.start_ns + 62_400_000_000;
+    app.reduce(UiEvent::SessionEvent(envelope_with(short)));
+    app.reduce(UiEvent::SessionEvent(envelope_with(long)));
+    app.reduce(UiEvent::Resized {
+        width: 120,
+        height: 40,
+    });
+    app.dirty = true;
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let text = buffer_to_string(&terminal);
+    assert!(
+        text.contains("62.4s"),
+        "durations above 60 seconds must stay compact:\n{text}"
+    );
+    let (short_x, _) = find_text(&terminal, "ALIGN-SHORT").expect("short body");
+    let (long_x, _) = find_text(&terminal, "ALIGN-LONG").expect("long body");
+    assert_eq!(
+        short_x, long_x,
+        "body text must start on the same column regardless of duration"
+    );
+}
+
+#[test]
 fn help_modal_shows_key_contract() {
     let mut app = app_with_transcript();
     app.reduce(shiina::app::UiEvent::Key(shiina::ui::keys::map(
@@ -568,88 +984,38 @@ fn help_modal_shows_key_contract() {
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let text = buffer_to_string(&terminal);
-    for key in ["s", "x", "c", "a", "f", "d", "e", "?", "Esc", "q", "Ctrl-C"] {
+    for key in ["c", "a", "f", "t", "e", "?", "Esc", "q", "Ctrl-C"] {
         assert!(text.contains(key), "help modal missing key {key}:\n{text}");
     }
     assert!(text.contains("PgUp"), "help modal missing PgUp:\n{text}");
     assert!(text.contains("Home"), "help modal missing Home:\n{text}");
+    assert!(
+        !text.contains("start session"),
+        "start key must be gone:\n{text}"
+    );
+    assert!(
+        !text.contains("stop session"),
+        "stop key must be gone:\n{text}"
+    );
 }
 
 #[test]
-fn audio_panel_shows_fft_bars_and_no_fallback_text() {
-    // Before the first spectrum frame the panel shows a faint waiting line;
-    // the time-series "FFT n/a" ribbon fallback must never appear.
+fn quit_modal_explains_the_consequence_without_clipping() {
     let mut app = app_with_transcript();
-    app.reduce(UiEvent::HandshakeOk {
-        mock: true,
-        caps: Capabilities {
-            spectrum: true,
-            ..Default::default()
-        },
-    });
-    app.reduce(UiEvent::Resized {
-        width: 100,
-        height: 40,
-    });
-    app.reduce(UiEvent::Tick(1.0));
+    app.reduce(shiina::app::UiEvent::Key(shiina::ui::keys::map(
+        crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char('q')),
+    )));
     app.dirty = true;
     let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
     terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let text = buffer_to_string(&terminal);
     assert!(
-        !text.contains("FFT n/a"),
-        "fallback text must be gone:\n{text}"
+        text.contains("The active session will be stopped."),
+        "quit modal clipped the consequence:\n{text}"
     );
     assert!(
-        text.contains("FFT waiting..."),
-        "waiting line missing:\n{text}"
-    );
-
-    // Feed a real spectrum frame: bars render and the waiting line clears.
-    let bins: Vec<f64> = (0..64)
-        .map(|i| 0.2 + 0.6 * ((i % 8) as f64 / 8.0))
-        .collect();
-    app.reduce(UiEvent::TelemetrySlot(shiina::rpc::client::TelemetrySlot {
-        spectrum: Some(SpectrumTelemetry {
-            session_id: "sess".to_string(),
-            stream_id: "st".to_string(),
-            source: AudioSourceKind::Remote,
-            at_ns: 1_000_000,
-            bins,
-        }),
-        ..Default::default()
-    }));
-    app.dirty = true;
-    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
-    let text2 = buffer_to_string(&terminal);
-    assert!(
-        !text2.contains("FFT n/a"),
-        "fallback text must be gone with bins present:\n{text2}"
-    );
-    assert!(
-        !text2.contains("FFT waiting..."),
-        "waiting line must clear once bins arrive:\n{text2}"
-    );
-    let (_x, label_y) = find_text(&terminal, "FFT").expect("FFT label");
-    // The AUDIO panel occupies the left 32 columns; bars are drawn below the
-    // FFT label row (meter rows sit above it).
-    let bar_cells: usize = ((label_y + 1)..40)
-        .map(|yy| {
-            (0..32u16)
-                .filter(|&xx| {
-                    terminal
-                        .backend()
-                        .buffer()
-                        .cell((xx, yy))
-                        .map(|c| c.symbol() == "\u{2588}")
-                        .unwrap_or(false)
-                })
-                .count()
-        })
-        .sum();
-    assert!(
-        bar_cells > 0,
-        "no spectrum bars rendered below the FFT label at y={label_y}:\n{text2}"
+        text.contains("again to quit"),
+        "quit modal clipped the confirmation hint:\n{text}"
     );
 }
 
@@ -663,10 +1029,7 @@ fn audio_panel_uses_file_config_before_telemetry() {
     );
     app.reduce(UiEvent::HandshakeOk {
         mock: false,
-        caps: Capabilities {
-            spectrum: true,
-            ..Default::default()
-        },
+        caps: Capabilities::default(),
     });
     app.reduce(UiEvent::SessionStarted {
         session_id: "sess".to_string(),
@@ -693,15 +1056,12 @@ fn audio_panel_uses_file_config_before_telemetry() {
     terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let text = buffer_to_string(&terminal);
     assert!(text.contains("FILE"), "file meter label missing:\n{text}");
-    assert!(
-        text.contains("FFT waiting..."),
-        "supported file session should wait for its first frame:\n{text}"
-    );
+    assert!(!text.contains("FFT"), "FFT display must be gone:\n{text}");
 }
 
 #[test]
-fn audio_panel_uses_file_source_for_meter_and_spectrum() {
-    // File input reports source "file", not "remote"; the AUDIO panel must
+fn audio_panel_uses_file_source_for_meter() {
+    // File input reports source "file", not "remote"; the AUDIO meter must
     // follow the active remote-side source or file sessions show nothing.
     let mut app = AppState::new(
         "ja-JP".to_string(),
@@ -711,10 +1071,7 @@ fn audio_panel_uses_file_source_for_meter_and_spectrum() {
     );
     app.reduce(UiEvent::HandshakeOk {
         mock: false,
-        caps: Capabilities {
-            spectrum: true,
-            ..Default::default()
-        },
+        caps: Capabilities::default(),
     });
     app.reduce(UiEvent::SessionStarted {
         session_id: "sess".to_string(),
@@ -722,25 +1079,13 @@ fn audio_panel_uses_file_source_for_meter_and_spectrum() {
         wall: None,
     });
     app.now = 1.0;
-    app.reduce(UiEvent::TelemetrySlot(TelemetrySlot {
-        audio: Some(TelemetryAudio {
-            session_id: "sess".to_string(),
-            stream_id: "st".to_string(),
-            source: AudioSourceKind::File,
-            at_ns: 1_000_000,
-            rms_dbfs: Some(-20.0),
-            peak_dbfs: Some(-10.0),
-        }),
-        spectrum: Some(SpectrumTelemetry {
-            session_id: "sess".to_string(),
-            stream_id: "st".to_string(),
-            source: AudioSourceKind::File,
-            at_ns: 1_000_000,
-            bins: (0..64)
-                .map(|i| 0.2 + 0.6 * ((i % 8) as f64 / 8.0))
-                .collect(),
-        }),
-        ..Default::default()
+    app.reduce(UiEvent::Telemetry(TelemetryAudio {
+        session_id: "sess".to_string(),
+        stream_id: "st".to_string(),
+        source: AudioSourceKind::File,
+        at_ns: 1_000_000,
+        rms_dbfs: Some(-20.0),
+        peak_dbfs: Some(-10.0),
     }));
     app.reduce(UiEvent::Resized {
         width: 100,
@@ -752,48 +1097,5 @@ fn audio_panel_uses_file_source_for_meter_and_spectrum() {
     terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let text = buffer_to_string(&terminal);
     assert!(text.contains("FILE"), "file meter label missing:\n{text}");
-    assert!(
-        !text.contains("FFT waiting..."),
-        "file spectrum must not wait:\n{text}"
-    );
-    let (_x, label_y) = find_text(&terminal, "FFT").expect("FFT label");
-    let bar_cells: usize = ((label_y + 1)..40)
-        .map(|yy| {
-            (0..32u16)
-                .filter(|&xx| {
-                    terminal
-                        .backend()
-                        .buffer()
-                        .cell((xx, yy))
-                        .map(|c| c.symbol() == "\u{2588}")
-                        .unwrap_or(false)
-                })
-                .count()
-        })
-        .sum();
-    assert!(bar_cells > 0, "no file spectrum bars rendered:\n{text}");
-}
-
-#[test]
-fn audio_panel_marks_spectrum_unsupported_when_caps_false() {
-    // A worker that reports spectrum:false never sends a frame; the panel
-    // must say so instead of waiting forever.
-    let mut app = app_with_transcript();
-    app.reduce(UiEvent::Resized {
-        width: 100,
-        height: 40,
-    });
-    app.reduce(UiEvent::Tick(1.0));
-    app.dirty = true;
-    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
-    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
-    let text = buffer_to_string(&terminal);
-    assert!(
-        text.contains("FFT n/a"),
-        "missing unsupported label:\n{text}"
-    );
-    assert!(
-        !text.contains("FFT waiting..."),
-        "unsupported spectrum must not wait:\n{text}"
-    );
+    assert!(!text.contains("FFT"), "FFT display must be gone:\n{text}");
 }
