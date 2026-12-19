@@ -1,4 +1,4 @@
-//! Main loop per SPEC_TUI 8: input, events, telemetry watch, render tick, signals.
+//! Main loop: input, events, telemetry watch, render tick, signals.
 
 use std::io;
 use std::process::ExitCode;
@@ -25,7 +25,6 @@ use shiina::worker::{
 const RENDER_DRAIN_BUDGET_MS: u64 = 4;
 const RENDER_DRAIN_MAX_EVENTS: usize = 64;
 const SHUTDOWN_RPC_TIMEOUT: Duration = Duration::from_secs(5);
-const ENDED_WAIT: Duration = Duration::from_secs(3);
 
 fn main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
@@ -536,9 +535,7 @@ async fn shutdown_sequence(
                 )
                 .await;
             match stop {
-                Ok(_) => {
-                    let _ = tokio::time::timeout(ENDED_WAIT, wait_for_ended(app)).await;
-                }
+                Ok(_) => {}
                 Err(ClientError::Timeout | ClientError::Closed | ClientError::Rpc(_)) => {
                     eprintln!("shiina: session.stop failed; terminating worker");
                 }
@@ -565,14 +562,5 @@ async fn shutdown_sequence(
             eprintln!("shiina: worker did not terminate cleanly");
             Err(ExitCode::from(1))
         }
-    }
-}
-
-async fn wait_for_ended(app: &mut AppState) {
-    loop {
-        if matches!(app.phase, SessionPhase::Finished(_)) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }

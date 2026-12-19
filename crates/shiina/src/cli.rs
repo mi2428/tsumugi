@@ -1,4 +1,4 @@
-//! CLI parsing without clap, per the SPEC_TUI option table.
+//! CLI parsing without clap.
 
 use std::ffi::OsString;
 
@@ -86,8 +86,8 @@ OPTIONS:
   --file PATH          Capture from an audio file
   --pace MODE          File input pace: realtime (default) | asFastAsPossible
   --mic UID            Microphone device UID, or \"default\"
-  --diarization MODE   off (default) | streaming (experimental; speaker labels
-                       and the Speakers panel enable only with this)
+  --diarization MODE   off (default) | streaming (experimental; emits speaker
+                       attribution on the wire and in exports)
   --no-save            Disable session storage on the worker
   --fps N              Render rate: 15 | 30 | 60 (default 30)
   --reduced-motion     Disable pulse/gradient/blink animation

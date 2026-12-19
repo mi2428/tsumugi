@@ -62,7 +62,7 @@ struct ClientInner {
     next_id: AtomicU64,
     pending: Mutex<HashMap<String, oneshot::Sender<PendingResult>>>,
     request_tx: mpsc::Sender<Vec<u8>>,
-    events_tx: mpsc::Sender<ClientEvent>,
+    events_tx: Mutex<Option<mpsc::Sender<ClientEvent>>>,
     telemetry_tx: watch::Sender<TelemetrySlot>,
 }
 
@@ -92,7 +92,7 @@ impl RpcClient {
             next_id: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             request_tx,
-            events_tx,
+            events_tx: Mutex::new(Some(events_tx)),
             telemetry_tx,
         });
         let reader_handle = tokio::spawn(reader_task(reader, inner.clone()));
@@ -154,6 +154,16 @@ impl RpcClient {
     }
 }
 
+fn close_events(inner: &ClientInner) {
+    let _ = inner.events_tx.lock().unwrap().take();
+}
+
+fn send_event(inner: &ClientInner, event: ClientEvent) {
+    if let Some(tx) = inner.events_tx.lock().unwrap().as_ref() {
+        let _ = tx.try_send(event);
+    }
+}
+
 fn fail_all_pending(inner: &ClientInner, err: ClientError) {
     let mut pending = inner.pending.lock().unwrap();
     for (_, tx) in pending.drain() {
@@ -167,9 +177,13 @@ async fn reader_task<R: AsyncRead + Unpin>(mut reader: R, inner: Arc<ClientInner
     })
     .await;
     match result {
-        Ok(()) => fail_all_pending(&inner, ClientError::Closed),
+        Ok(()) => {
+            fail_all_pending(&inner, ClientError::Closed);
+            close_events(&inner);
+        }
         Err(e) => {
             fail_all_pending(&inner, ClientError::Closed);
+            close_events(&inner);
             eprintln!("shiina: worker stdout reader ended: {e}");
         }
     }
@@ -221,7 +235,7 @@ fn dispatch_notification(inner: &Arc<ClientInner>, method: &str, params: Value) 
     match method {
         "session.event" => {
             if let Ok(env) = serde_json::from_value::<SessionEventEnvelope>(params) {
-                let _ = inner.events_tx.try_send(ClientEvent::SessionEvent(env));
+                send_event(inner, ClientEvent::SessionEvent(env));
             } else {
                 eprintln!("shiina: undecodable session.event ignored");
             }
@@ -246,15 +260,16 @@ fn dispatch_notification(inner: &Arc<ClientInner>, method: &str, params: Value) 
             }
         }
         "operation.event" => {
-            let _ = inner
-                .events_tx
-                .try_send(ClientEvent::OperationEvent(params));
+            send_event(inner, ClientEvent::OperationEvent(params));
         }
         other => {
-            let _ = inner.events_tx.try_send(ClientEvent::UnknownNotification {
-                method: other.to_string(),
-                params,
-            });
+            send_event(
+                inner,
+                ClientEvent::UnknownNotification {
+                    method: other.to_string(),
+                    params,
+                },
+            );
         }
     }
 }
@@ -282,5 +297,23 @@ fn abbreviate(line: &str) -> String {
         let mut s: String = line.chars().take(117).collect();
         s.push_str("...");
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn reader_eof_closes_the_event_stream() {
+        let (client, mut events, _telemetry, _reader) =
+            RpcClient::spawn(tokio::io::empty(), tokio::io::sink());
+        let closed = tokio::time::timeout(Duration::from_secs(1), events.recv()).await;
+        assert!(
+            matches!(closed, Ok(None)),
+            "worker EOF must close the event receiver: {closed:?}"
+        );
+        drop(client);
     }
 }

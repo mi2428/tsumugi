@@ -345,6 +345,7 @@ impl AppState {
                     self.now = unix_now();
                 }
                 self.session_started_at = Some(self.now);
+                self.invalidate_transcript();
                 self.dropped_frames_total = None;
                 self.needs_snapshot = true;
                 // Events can land before this response (the response hops
@@ -515,9 +516,23 @@ impl AppState {
             "state.changed" => {
                 if let Some(p) = ev.as_state_changed() {
                     self.phase = match p.state.as_str() {
+                        "preparing" => {
+                            if matches!(self.phase, SessionPhase::Idle | SessionPhase::Starting) {
+                                SessionPhase::Starting
+                            } else {
+                                self.phase.clone()
+                            }
+                        }
                         "running" => SessionPhase::Running,
                         "stopping" => SessionPhase::Stopping,
-                        "ended" => SessionPhase::Finished(Box::default()),
+                        "finished" | "ended" => match &self.phase {
+                            SessionPhase::Finished(_) => self.phase.clone(),
+                            _ => SessionPhase::Finished(Box::default()),
+                        },
+                        "failed" => match &self.phase {
+                            SessionPhase::Failed(_) => self.phase.clone(),
+                            _ => SessionPhase::Failed("session failed".to_string()),
+                        },
                         other => SessionPhase::Failed(format!("unknown state {other}")),
                     };
                     self.push_log(LogKind::Info, format!("state -> {}", p.state));
@@ -724,14 +739,26 @@ impl AppState {
         if self.session_id.is_none() {
             self.session_id = Some(snap.session_id.clone());
         }
-        if matches!(self.phase, SessionPhase::Idle | SessionPhase::Starting) {
-            self.phase = match snap.state.as_str() {
-                "running" => SessionPhase::Running,
-                "stopping" => SessionPhase::Stopping,
-                "ended" => SessionPhase::Finished(Box::default()),
-                _ => self.phase.clone(),
-            };
-        }
+        self.phase = match snap.state.as_str() {
+            "preparing" => {
+                if matches!(self.phase, SessionPhase::Idle | SessionPhase::Starting) {
+                    SessionPhase::Starting
+                } else {
+                    self.phase.clone()
+                }
+            }
+            "running" => SessionPhase::Running,
+            "stopping" => SessionPhase::Stopping,
+            "finished" | "ended" => match &self.phase {
+                SessionPhase::Finished(_) => self.phase.clone(),
+                _ => SessionPhase::Finished(Box::default()),
+            },
+            "failed" => match &self.phase {
+                SessionPhase::Failed(_) => self.phase.clone(),
+                _ => SessionPhase::Failed("session failed".to_string()),
+            },
+            _ => self.phase.clone(),
+        };
         // The snapshot is the authoritative retained tail: it replaces the
         // local transcript wholesale, and the delivery counter follows the
         // worker's view (it resets on generation changes during resync).

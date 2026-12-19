@@ -427,3 +427,80 @@ fn ended_sets_finished_phase() {
     )));
     assert!(matches!(app.phase, SessionPhase::Finished(_)));
 }
+
+#[test]
+fn finished_state_change_after_ended_keeps_finished() {
+    let mut app = started_app();
+    let ended = EndedPayload {
+        reason: "consumerStop".to_string(),
+        duration_ns: 2_000,
+        final_segment_count: 1,
+        gap_count: 0,
+        incomplete: false,
+        detail: None,
+    };
+    app.reduce(UiEvent::SessionEvent(envelope(
+        1,
+        9,
+        "session.ended",
+        serde_json::to_value(ended).unwrap(),
+    )));
+    app.reduce(UiEvent::SessionEvent(envelope(
+        1,
+        10,
+        "state.changed",
+        serde_json::json!({"state": "finished"}),
+    )));
+    assert!(
+        matches!(app.phase, SessionPhase::Finished(_)),
+        "normal finished state must not become Failed: {:?}",
+        app.phase
+    );
+}
+
+#[test]
+fn preparing_state_does_not_become_failed() {
+    let mut app = started_app();
+    app.reduce(UiEvent::SessionEvent(envelope(
+        1,
+        1,
+        "state.changed",
+        serde_json::json!({"state": "preparing"}),
+    )));
+    assert!(
+        matches!(app.phase, SessionPhase::Starting),
+        "preparing must stay Starting, got {:?}",
+        app.phase
+    );
+}
+
+#[test]
+fn snapshot_finished_state_is_terminal() {
+    let mut app = started_app();
+    app.reduce(UiEvent::Snapshot(SnapshotResult {
+        session_id: "sess".to_string(),
+        generation: 1,
+        state: "finished".to_string(),
+        configuration: None,
+        sources: vec![],
+        mic_active: None,
+        diarization_active: None,
+        diarization_degraded: None,
+        gap_count: None,
+        dropped_frames_total: None,
+        last_sequence: None,
+        started_at: None,
+        incomplete: None,
+        delivery_baseline: 0,
+        segments: vec![],
+        truncated: None,
+        truncated_before_ns: None,
+        warnings: vec![],
+        storage: None,
+    }));
+    assert!(
+        matches!(app.phase, SessionPhase::Finished(_)),
+        "snapshot finished must be terminal, got {:?}",
+        app.phase
+    );
+}
