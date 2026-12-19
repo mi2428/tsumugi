@@ -1,4 +1,4 @@
-// FluidAudio LS-EEND streaming diarization adapter (SPEC 8). One diarizer
+// FluidAudio LS-EEND streaming diarization adapter. One diarizer
 // instance per stream keeps the recurrent model state across chunks; the
 // model is loaded explicitly via installAssets and reused. Speaker indices
 // are surfaced raw - the session's label registry owns session-local names.
@@ -21,7 +21,7 @@ public final class FluidDiarizationBackend: SpeakerDiarizationBackend, Sendable 
         public var minDurationOffSeconds: Float
         public var frameDurationSeconds: Double
         /// Diarization falling behind live audio by more than this,
-        /// sustained, stops the fan-out with diarizationOverloaded (SPEC 13).
+        /// sustained, stops the fan-out with diarizationOverloaded.
         public var overloadNs: Int64
         public var overloadStreakLimit: Int
 
@@ -79,10 +79,10 @@ public final class FluidDiarizationBackend: SpeakerDiarizationBackend, Sendable 
             detail: installed ? nil : "model bundle missing: \(url.path)")
     }
 
-    /// Explicit install (SPEC 8.1): downloads the pinned variant when absent;
+    /// Explicit install: downloads the pinned variant when absent;
     /// warm loads cost milliseconds. The loaded model is reused by streams.
     public func installAssets() async throws {
-        if let existing = modelBox.get() { return }
+        if modelBox.get() != nil { return }
         let model = try await LSEENDModel.loadFromHuggingFace(
             variant: configuration.variant,
             stepSize: configuration.stepSize,
@@ -167,7 +167,7 @@ actor FluidDiarizationStream: DiarizationStream {
 
     func feed(_ chunk: AudioChunk) async throws {
         if stoppedOverloaded {
-            // Fail-open (SPEC 13): drop audio instead of blocking STT; the
+            // Fail-open: drop audio instead of blocking STT; the
             // session already degraded after the overload error.
             return
         }
@@ -230,7 +230,7 @@ actor FluidDiarizationStream: DiarizationStream {
             emit(update: finalUpdate)
         }
         // FluidAudio promotes the final open segment only into the timeline
-        // during finalizeSession(); drain it here (spike finding #1).
+        // during finalizeSession(); drain it here.
         let timeline = diarizer.timeline
         let frameNs = Int64((Double(frameDurationSeconds) * 1_000_000_000).rounded())
         let audioDurationNs = max(0, (lastChunkEndNs ?? 0) - (originNs ?? 0))
@@ -265,7 +265,7 @@ actor FluidDiarizationStream: DiarizationStream {
                     endNs: originNs + Int64(segment.endTime * 1_000_000_000)),
                 speakerIndex: segment.speakerIndex)
         }
-        let watermarkNs = (originNs ?? 0)
+        let watermarkNs = originNs
             + Int64(diarizer.timeline.numFinalizedFrames) * frameNs
         guard !intervals.isEmpty || watermarkNs > 0 else { return }
         continuation.yield(
