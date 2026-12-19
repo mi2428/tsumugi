@@ -352,7 +352,7 @@
       "additionalProperties": false
     },
     "eventPayload": {
-      "description": "Flat payload discriminated by the envelope event.type. Fields mirror Core SPEC.md v0.4 section 9 losslessly.",
+      "description": "Flat payload discriminated by the envelope event.type. Fields mirror the Core event contract losslessly.",
       "oneOf": [
         { "type": "object", "required": ["actualSources", "startWallTime"], "properties": { "actualSources": { "type": "array", "items": { "$ref": "#/$defs/audioSourceInfo" } }, "startWallTime": { "type": "string" }, "configuration": { "$ref": "#/$defs/sessionConfig" } }, "additionalProperties": true },
         { "type": "object", "required": ["state"], "properties": { "state": { "enum": ["preparing", "running", "stopping", "finished", "failed"] }, "reason": { "type": ["string", "null"], "enum": ["prepareRequested", "startRequested", "stopRequested", "fatal", "finished", null] } }, "additionalProperties": true },
