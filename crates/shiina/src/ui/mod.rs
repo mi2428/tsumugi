@@ -404,6 +404,24 @@ fn level_chart(
         )
 }
 
+/// The remote-side capture is `remote` for process/system audio and `file`
+/// for file input; the AUDIO panel and spectrum show whichever is active.
+fn primary_audio_source(app: &AppState) -> AudioSourceKind {
+    if matches!(
+        app.config.as_ref().map(|c| &c.remote),
+        Some(crate::rpc::dto::CaptureSelection::File { .. })
+    ) {
+        return AudioSourceKind::File;
+    }
+    let has_file = app.audio.contains_key("file") || app.spectrum.contains_key("file");
+    let has_remote = app.audio.contains_key("remote") || app.spectrum.contains_key("remote");
+    if has_file && !has_remote {
+        AudioSourceKind::File
+    } else {
+        AudioSourceKind::Remote
+    }
+}
+
 fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
     let theme = &app.theme;
     let block = panel_block("AUDIO", theme, true);
@@ -412,6 +430,12 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
     if inner.height < 2 || inner.width < 16 {
         return;
     }
+    let primary = primary_audio_source(app);
+    let primary_label = if primary == AudioSourceKind::File {
+        "FILE"
+    } else {
+        "SYSTEM"
+    };
     let bar_w = inner.width as usize;
     // Reserve one FFT row even on tiny panels; history charts share what is
     // left over the two meter rows.
@@ -420,7 +444,7 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
     let chart_h = (inner.height.saturating_sub(meters_h + fft_reserve) / 2).min(4);
     let mut row = 0u16;
     for (label, key, color) in [
-        ("SYSTEM", AudioSourceKind::Remote, theme.meter_sys),
+        (primary_label, primary, theme.meter_sys),
         ("MIC", AudioSourceKind::Microphone, theme.meter_mic),
     ] {
         if row >= inner.height {
@@ -481,7 +505,7 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
         ..area_at(inner, row)
     };
     let caps_spectrum = app.caps.as_ref().map(|c| c.spectrum).unwrap_or(false);
-    let state = app.spectrum.get(AudioSourceKind::Remote.as_str());
+    let state = app.spectrum.get(primary.as_str());
     let has_spectrum = caps_spectrum && state.is_some_and(|s| !s.bins.is_empty());
     if !has_spectrum {
         // Fallback ribbon keeps its own inline "FFT n/a" label.
@@ -525,6 +549,7 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
                     ..area_at(inner, row)
                 },
                 app,
+                primary,
             );
             row += fft_h;
         }
@@ -544,7 +569,7 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
     // Per-source status lines fill any leftover height.
     if row < inner.height {
         let lines: Vec<Line> = [
-            ("SYSTEM", AudioSourceKind::Remote),
+            (primary_label, primary),
             ("MIC", AudioSourceKind::Microphone),
         ]
         .iter()
@@ -598,7 +623,7 @@ fn area_at(inner: Rect, row: u16) -> Rect {
     }
 }
 
-fn render_spectrum(f: &mut Frame, area: Rect, app: &AppState) {
+fn render_spectrum(f: &mut Frame, area: Rect, app: &AppState, source: AudioSourceKind) {
     let theme = &app.theme;
     if inner_h(area) < 2 || inner_w(area) < 12 {
         return;

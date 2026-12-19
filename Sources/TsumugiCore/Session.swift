@@ -186,10 +186,20 @@ public actor Session {
     }
 
     public func stop() async {
+        await stop(reason: .consumerStop)
+    }
+
+    /// File input reaches EOF on its own; end the session instead of waiting
+    /// for a consumer stop that never comes.
+    func stopAfterFileEof() async {
+        await stop(reason: .fileEof)
+    }
+
+    private func stop(reason: EndReason) async {
         guard state == .running || state == .preparing else { return }
         state = .stopping
         await emit(.stateChanged(.stopping, reason: .stopRequested))
-        await teardown(reason: .consumerStop, incomplete: false)
+        await teardown(reason: reason, incomplete: false)
         state = .finished
         await emit(.stateChanged(.finished, reason: .finished))
         hub.finishAll()

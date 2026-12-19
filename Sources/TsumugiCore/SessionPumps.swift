@@ -38,6 +38,11 @@ final class AudioSessionReporter: AudioEventReporting, Sendable {
                     streamID: change.streamID == UUID.zero ? streamID : change.streamID,
                     action: change.action, newEpoch: change.newEpoch, format: change.format,
                     detail: change.detail)))
+        // The file adapter reports EOF as a detach after the last chunk is
+        // queued; drain the ring/results and end with reason .fileEof.
+        if source == .file, change.action == .detached {
+            await session.stopAfterFileEof()
+        }
     }
 
     func reportWarning(_ warning: WarningPayload) async {

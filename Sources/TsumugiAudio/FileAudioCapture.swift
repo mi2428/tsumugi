@@ -106,11 +106,14 @@ public final class FileAudioCapture: AudioCapture, Sendable {
             return
         }
         let startHostNs = DispatchTime.now().uptimeNanoseconds
+        let totalFrames = file.length
         var sequence: Int64 = 0
         var samplePosition: Int64 = 0
         let chunkBytes = framesPerChunk * channels * MemoryLayout<Float>.size
 
-        while !Task.isCancelled {
+        // Read exactly the file's length: AVAudioFile.read throws a spurious
+        // error at EOF, which must not surface as an audio gap.
+        while !Task.isCancelled, samplePosition < totalFrames {
             do {
                 try file.read(into: buffer)
             } catch {
@@ -164,6 +167,9 @@ public final class FileAudioCapture: AudioCapture, Sendable {
             }
         }
 
+        // A consumer stop cancels the reader; do not report a synthetic EOF
+        // after the session is already tearing down.
+        guard !Task.isCancelled else { return }
         await reporter.reportSourceChanged(
             SourceChangedPayload(
                 source: source, streamID: UUID.zero, action: .detached, newEpoch: nil,

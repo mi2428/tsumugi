@@ -3,6 +3,7 @@ use ratatui::backend::TestBackend;
 use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
 use shiina::app::{AppState, UiEvent};
+use shiina::rpc::client::TelemetrySlot;
 use shiina::rpc::dto::{
     AudioSourceKind, Capabilities, SpeakerAttribution, SpeakerKind, TelemetryAudio, TimeSpan,
     TranscriptSegment,
@@ -572,4 +573,145 @@ fn help_modal_shows_key_contract() {
     }
     assert!(text.contains("PgUp"), "help modal missing PgUp:\n{text}");
     assert!(text.contains("Home"), "help modal missing Home:\n{text}");
+}
+
+#[test]
+fn audio_panel_uses_file_config_before_telemetry() {
+    let mut app = AppState::new(
+        "ja-JP".to_string(),
+        false,
+        30,
+        shiina::theme::Theme::mocha(),
+    );
+    app.reduce(UiEvent::HandshakeOk {
+        mock: false,
+        caps: Capabilities {
+            spectrum: true,
+            ..Default::default()
+        },
+    });
+    app.reduce(UiEvent::SessionStarted {
+        session_id: "sess".to_string(),
+        config: Some(SessionConfig {
+            locale_identifier: "ja-JP".to_string(),
+            remote: CaptureSelection::File {
+                path: "sample.m4a".to_string(),
+                pace: "realtime".to_string(),
+            },
+            microphone_device_uid: None,
+            diarization: "off".to_string(),
+            require_diarization: None,
+            storage: StorageConfig { enabled: false },
+        }),
+        wall: None,
+    });
+    app.reduce(UiEvent::Resized {
+        width: 100,
+        height: 40,
+    });
+    app.reduce(UiEvent::Tick(1.0));
+    app.dirty = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let text = buffer_to_string(&terminal);
+    assert!(text.contains("FILE"), "file meter label missing:\n{text}");
+    assert!(
+        text.contains("FFT waiting..."),
+        "supported file session should wait for its first frame:\n{text}"
+    );
+}
+
+#[test]
+fn audio_panel_uses_file_source_for_meter_and_spectrum() {
+    // File input reports source "file", not "remote"; the AUDIO panel must
+    // follow the active remote-side source or file sessions show nothing.
+    let mut app = AppState::new(
+        "ja-JP".to_string(),
+        false,
+        30,
+        shiina::theme::Theme::mocha(),
+    );
+    app.reduce(UiEvent::HandshakeOk {
+        mock: false,
+        caps: Capabilities {
+            spectrum: true,
+            ..Default::default()
+        },
+    });
+    app.reduce(UiEvent::SessionStarted {
+        session_id: "sess".to_string(),
+        config: None,
+        wall: None,
+    });
+    app.now = 1.0;
+    app.reduce(UiEvent::TelemetrySlot(TelemetrySlot {
+        audio: Some(TelemetryAudio {
+            session_id: "sess".to_string(),
+            stream_id: "st".to_string(),
+            source: AudioSourceKind::File,
+            at_ns: 1_000_000,
+            rms_dbfs: Some(-20.0),
+            peak_dbfs: Some(-10.0),
+        }),
+        spectrum: Some(SpectrumTelemetry {
+            session_id: "sess".to_string(),
+            stream_id: "st".to_string(),
+            source: AudioSourceKind::File,
+            at_ns: 1_000_000,
+            bins: (0..64)
+                .map(|i| 0.2 + 0.6 * ((i % 8) as f64 / 8.0))
+                .collect(),
+        }),
+        ..Default::default()
+    }));
+    app.reduce(UiEvent::Resized {
+        width: 100,
+        height: 40,
+    });
+    app.reduce(UiEvent::Tick(1.0));
+    app.dirty = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let text = buffer_to_string(&terminal);
+    assert!(text.contains("FILE"), "file meter label missing:\n{text}");
+    assert!(
+        !text.contains("FFT waiting..."),
+        "file spectrum must not wait:\n{text}"
+    );
+    let (_x, label_y) = find_text(&terminal, "FFT").expect("FFT label");
+    let bar_cells: usize = ((label_y + 1)..40)
+        .map(|yy| {
+            (0..32u16)
+                .filter(|&xx| {
+                    terminal
+                        .backend()
+                        .buffer()
+                        .cell((xx, yy))
+                        .map(|c| c.symbol() == "\u{2588}")
+                        .unwrap_or(false)
+                })
+                .count()
+        })
+        .sum();
+    assert!(bar_cells > 0, "no file spectrum bars rendered:\n{text}");
+}
+
+#[test]
+fn audio_panel_marks_spectrum_unsupported_when_caps_false() {
+    // A worker that reports spectrum:false never sends a frame; the panel
+    // must say so instead of waiting forever.
+    let mut app = app_with_transcript();
+    app.reduce(UiEvent::Resized {
+        width: 100,
+        height: 40,
+    });
+    app.reduce(UiEvent::Tick(1.0));
+    app.dirty = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let text = buffer_to_string(&terminal);
+    assert!(
+        !text.contains("FFT waiting..."),
+        "unsupported spectrum must not wait:\n{text}"
+    );
 }

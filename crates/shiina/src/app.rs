@@ -105,6 +105,7 @@ pub struct ExportResultView {
 
 #[derive(Debug, Clone, Default)]
 pub struct SpectrumState {
+    pub session_id: String,
     pub bins: Vec<f64>,
     pub at_ns: i64,
     pub last_now: Option<f64>,
@@ -274,9 +275,11 @@ impl AppState {
         }
     }
 
-    /// ALL -> [SYS] -> [MIC] -> ALL; hides non-matching segments in the
-    /// transcript panel. Selection is by segment id so it survives filters.
+    /// ALL -> [SYS] -> [MIC] -> [FILE] (only when file input is present) ->
+    /// ALL; hides non-matching segments in the transcript panel. Selection is
+    /// by segment id so it survives filters.
     pub fn cycle_transcript_filter(&mut self) {
+        use crate::rpc::dto::AudioSourceKind;
         self.transcript_filter = match self.transcript_filter {
             None => Some(crate::rpc::dto::AudioSourceKind::Remote),
             Some(crate::rpc::dto::AudioSourceKind::Remote) => {
@@ -544,7 +547,11 @@ impl AppState {
     fn apply_spectrum(&mut self, s: &SpectrumTelemetry) {
         let key = s.source.as_str().to_string();
         let entry = self.spectrum.entry(key).or_default();
-        if s.at_ns >= entry.at_ns {
+        // A new session restarts atNs, so identity wins over ordering. Only a
+        // newer frame refreshes `last_now`; resending one must go stale.
+        let new_session = entry.session_id != s.session_id;
+        if new_session || s.at_ns > entry.at_ns || entry.last_now.is_none() {
+            entry.session_id = s.session_id.clone();
             entry.bins = s
                 .bins
                 .iter()
