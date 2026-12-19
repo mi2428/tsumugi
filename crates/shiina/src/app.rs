@@ -281,9 +281,20 @@ impl AppState {
     pub fn cycle_transcript_filter(&mut self) {
         use crate::rpc::dto::AudioSourceKind;
         self.transcript_filter = match self.transcript_filter {
-            None => Some(crate::rpc::dto::AudioSourceKind::Remote),
-            Some(crate::rpc::dto::AudioSourceKind::Remote) => {
-                Some(crate::rpc::dto::AudioSourceKind::Microphone)
+            None => Some(AudioSourceKind::Remote),
+            Some(AudioSourceKind::Remote) => Some(AudioSourceKind::Microphone),
+            Some(AudioSourceKind::Microphone) => {
+                let has_file = self.audio.contains_key("file")
+                    || self.spectrum.contains_key("file")
+                    || self
+                        .transcript
+                        .segments()
+                        .any(|(_, segment)| segment.source == AudioSourceKind::File);
+                if has_file {
+                    Some(AudioSourceKind::File)
+                } else {
+                    None
+                }
             }
             _ => None,
         };

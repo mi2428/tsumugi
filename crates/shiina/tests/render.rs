@@ -5,8 +5,8 @@ use ratatui::Terminal;
 use shiina::app::{AppState, UiEvent};
 use shiina::rpc::client::TelemetrySlot;
 use shiina::rpc::dto::{
-    AudioSourceKind, Capabilities, SpeakerAttribution, SpeakerKind, TelemetryAudio, TimeSpan,
-    TranscriptSegment,
+    AudioSourceKind, Capabilities, CaptureSelection, SessionConfig, SpeakerAttribution,
+    SpeakerKind, SpectrumTelemetry, StorageConfig, TelemetryAudio, TimeSpan, TranscriptSegment,
 };
 
 const DIM: Color = Color::Rgb(166, 173, 200);
@@ -576,6 +576,84 @@ fn help_modal_shows_key_contract() {
 }
 
 #[test]
+fn audio_panel_shows_fft_bars_and_no_fallback_text() {
+    // Before the first spectrum frame the panel shows a faint waiting line;
+    // the time-series "FFT n/a" ribbon fallback must never appear.
+    let mut app = app_with_transcript();
+    app.reduce(UiEvent::HandshakeOk {
+        mock: true,
+        caps: Capabilities {
+            spectrum: true,
+            ..Default::default()
+        },
+    });
+    app.reduce(UiEvent::Resized {
+        width: 100,
+        height: 40,
+    });
+    app.reduce(UiEvent::Tick(1.0));
+    app.dirty = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let text = buffer_to_string(&terminal);
+    assert!(
+        !text.contains("FFT n/a"),
+        "fallback text must be gone:\n{text}"
+    );
+    assert!(
+        text.contains("FFT waiting..."),
+        "waiting line missing:\n{text}"
+    );
+
+    // Feed a real spectrum frame: bars render and the waiting line clears.
+    let bins: Vec<f64> = (0..64)
+        .map(|i| 0.2 + 0.6 * ((i % 8) as f64 / 8.0))
+        .collect();
+    app.reduce(UiEvent::TelemetrySlot(shiina::rpc::client::TelemetrySlot {
+        spectrum: Some(SpectrumTelemetry {
+            session_id: "sess".to_string(),
+            stream_id: "st".to_string(),
+            source: AudioSourceKind::Remote,
+            at_ns: 1_000_000,
+            bins,
+        }),
+        ..Default::default()
+    }));
+    app.dirty = true;
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let text2 = buffer_to_string(&terminal);
+    assert!(
+        !text2.contains("FFT n/a"),
+        "fallback text must be gone with bins present:\n{text2}"
+    );
+    assert!(
+        !text2.contains("FFT waiting..."),
+        "waiting line must clear once bins arrive:\n{text2}"
+    );
+    let (_x, label_y) = find_text(&terminal, "FFT").expect("FFT label");
+    // The AUDIO panel occupies the left 32 columns; bars are drawn below the
+    // FFT label row (meter rows sit above it).
+    let bar_cells: usize = ((label_y + 1)..40)
+        .map(|yy| {
+            (0..32u16)
+                .filter(|&xx| {
+                    terminal
+                        .backend()
+                        .buffer()
+                        .cell((xx, yy))
+                        .map(|c| c.symbol() == "\u{2588}")
+                        .unwrap_or(false)
+                })
+                .count()
+        })
+        .sum();
+    assert!(
+        bar_cells > 0,
+        "no spectrum bars rendered below the FFT label at y={label_y}:\n{text2}"
+    );
+}
+
+#[test]
 fn audio_panel_uses_file_config_before_telemetry() {
     let mut app = AppState::new(
         "ja-JP".to_string(),
@@ -710,6 +788,10 @@ fn audio_panel_marks_spectrum_unsupported_when_caps_false() {
     let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
     terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let text = buffer_to_string(&terminal);
+    assert!(
+        text.contains("FFT n/a"),
+        "missing unsupported label:\n{text}"
+    );
     assert!(
         !text.contains("FFT waiting..."),
         "unsupported spectrum must not wait:\n{text}"

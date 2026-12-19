@@ -2,7 +2,8 @@ use shiina::app::{AppState, ModalKind, SessionPhase, UiEvent};
 use shiina::rpc::client::TelemetrySlot;
 use shiina::rpc::dto::{
     AudioSourceKind, Capabilities, EndedPayload, GapPayload, SessionEventEnvelope, SnapshotResult,
-    SpeakerAttribution, SpeakerKind, TelemetryAudio, TimeSpan, TranscriptSegment,
+    SpeakerAttribution, SpeakerKind, SpectrumTelemetry, TelemetryAudio, TimeSpan,
+    TranscriptSegment,
 };
 use shiina::transcript::MAX_SEGMENTS;
 

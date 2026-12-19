@@ -508,22 +508,19 @@ fn render_audio_panel(f: &mut Frame, area: Rect, app: &AppState) {
     let state = app.spectrum.get(primary.as_str());
     let has_spectrum = caps_spectrum && state.is_some_and(|s| !s.bins.is_empty());
     if !has_spectrum {
-        // Fallback ribbon keeps its own inline "FFT n/a" label.
-        let meter = app.audio.get(AudioSourceKind::Remote.as_str());
-        let ribbon = match meter {
-            Some(m) => crate::animation::render_ribbon(
-                m,
-                rest.width.saturating_sub(2) as usize,
-                app.reduced_motion,
-                app.now,
-            ),
-            None => " ".repeat(rest.width.saturating_sub(2) as usize),
+        // No frame yet: wait when the worker advertises spectrum support,
+        // otherwise report the capability as unavailable. The time-series
+        // ribbon fallback is gone; a worker without spectrum never sends one.
+        let label = if caps_spectrum {
+            "FFT waiting..."
+        } else {
+            "FFT n/a"
         };
         f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("FFT n/a ", Style::default().fg(theme.faint)),
-                Span::styled(ribbon, Style::default().fg(theme.animation_fg)),
-            ])),
+            Paragraph::new(Line::from(Span::styled(
+                label,
+                Style::default().fg(theme.faint),
+            ))),
             rest,
         );
         row += 1;
@@ -634,29 +631,12 @@ fn render_spectrum(f: &mut Frame, area: Rect, app: &AppState, source: AudioSourc
         width: area.width.saturating_sub(2),
         height: area.height.saturating_sub(2),
     };
-    let caps_spectrum = app.caps.as_ref().map(|c| c.spectrum).unwrap_or(false);
-    let state = app.spectrum.get(AudioSourceKind::Remote.as_str());
-    if !caps_spectrum || state.is_none() || state.is_some_and(|s| s.bins.is_empty()) {
-        let meter = app.audio.get(AudioSourceKind::Remote.as_str());
-        let ribbon = match meter {
-            Some(m) => crate::animation::render_ribbon(
-                m,
-                inner.width as usize,
-                app.reduced_motion,
-                app.now,
-            ),
-            None => " ".repeat(inner.width as usize),
-        };
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("FFT n/a ", Style::default().fg(theme.faint)),
-                Span::styled(ribbon, Style::default().fg(theme.animation_fg)),
-            ])),
-            inner,
-        );
+    let Some(state) = app.spectrum.get(source.as_str()) else {
+        return;
+    };
+    if state.bins.is_empty() {
         return;
     }
-    let state = state.unwrap();
     let stale = state.is_stale(app.now);
     let width = inner.width as usize;
     let target = (width / 2).clamp(24, 32);
