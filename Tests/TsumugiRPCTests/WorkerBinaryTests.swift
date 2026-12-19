@@ -10,10 +10,16 @@ import XCTest
 final class WorkerBinaryTests: XCTestCase {
     private func workerBinaryURL() -> URL? {
         let root = TestPaths.repoRoot()
-        let candidates = [
-            root.appendingPathComponent(".build/debug/tsumugi-worker"),
-            root.appendingPathComponent(".build/arm64-apple-macosx/debug/tsumugi-worker"),
-        ]
+        var candidates = [root.appendingPathComponent(".build/debug/tsumugi-worker")]
+        let buildRoot = root.appendingPathComponent(".build", isDirectory: true)
+        if let entries = try? FileManager.default.contentsOfDirectory(
+            at: buildRoot, includingPropertiesForKeys: nil)
+        {
+            for entry in entries
+            where entry.lastPathComponent.hasSuffix("-apple-macosx") {
+                candidates.append(entry.appendingPathComponent("debug/tsumugi-worker"))
+            }
+        }
         return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
