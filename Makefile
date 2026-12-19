@@ -1,0 +1,94 @@
+SHELL       := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+
+.DEFAULT_GOAL := help
+
+# Keep build products out of the checkout. Override any of these on the
+# command line or through the environment when needed.
+CACHE_HOME ?= $(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME),$(HOME)/.cache)
+BUILD_ROOT ?= $(CACHE_HOME)/tsumugi
+CARGO_TARGET_DIR ?= $(BUILD_ROOT)/cargo
+SWIFT_SCRATCH ?= $(BUILD_ROOT)/swift
+
+PREFIX ?= $(HOME)/.local
+BINDIR ?= $(PREFIX)/bin
+
+CARGO ?= cargo
+SWIFT ?= swift
+INSTALL_BIN ?= install
+
+export CARGO_TARGET_DIR
+
+##@ Getting started
+
+.PHONY: build
+build: build-rust build-worker ## Build release binaries into BUILD_ROOT
+
+.PHONY: build-rust
+build-rust: ## Build the Rust TUI (release)
+	@mkdir -p "$(CARGO_TARGET_DIR)"
+	$(CARGO) build --release -p shiina
+
+.PHONY: build-worker
+build-worker: ## Build the Swift tsumugi-worker (release)
+	@mkdir -p "$(SWIFT_SCRATCH)"
+	$(SWIFT) build -c release --product tsumugi-worker --scratch-path "$(SWIFT_SCRATCH)"
+
+.PHONY: install
+install: build ## Install shiina and tsumugi-worker into BINDIR
+	@mkdir -p "$(BINDIR)"
+	$(INSTALL_BIN) -m 0755 "$(CARGO_TARGET_DIR)/release/shiina" "$(BINDIR)/shiina"
+	$(INSTALL_BIN) -m 0755 "$(SWIFT_SCRATCH)/release/tsumugi-worker" "$(BINDIR)/tsumugi-worker"
+	@printf 'installed: %s/shiina, %s/tsumugi-worker\n' "$(BINDIR)" "$(BINDIR)"
+
+.PHONY: env
+env: ## Print resolved build and install paths
+	@printf 'BUILD_ROOT=%s\n' "$(BUILD_ROOT)"
+	@printf 'CARGO_TARGET_DIR=%s\n' "$(CARGO_TARGET_DIR)"
+	@printf 'SWIFT_SCRATCH=%s\n' "$(SWIFT_SCRATCH)"
+	@printf 'BINDIR=%s\n' "$(BINDIR)"
+
+##@ Checking
+
+.PHONY: check
+check: ## Run fmt, clippy, Rust tests, and Swift tests
+	$(CARGO) fmt --all --check
+	$(CARGO) clippy --workspace --all-targets --features mock -- -D warnings
+	$(CARGO) test --workspace --features mock
+	$(SWIFT) test --scratch-path "$(SWIFT_SCRATCH)"
+
+##@ Maintenance
+
+.PHONY: clean
+clean: ## Remove the external build cache (BUILD_ROOT)
+	@printf 'removing %s\n' "$(BUILD_ROOT)"
+	rm -rf "$(BUILD_ROOT)"
+
+##@ Help
+
+.PHONY: help
+help: ## Show this help message
+	@awk 'BEGIN {FS = ":.*##"; width = 0} \
+		{ lines[NR] = $$0 } \
+		/^[a-zA-Z0-9_.-]+:.*##/ { if (length($$1) > width) width = length($$1) } \
+		END { \
+			section = ""; \
+			width += 2; \
+			if (width < 16) width = 16; \
+			for (i = 1; i <= NR; i++) { \
+				$$0 = lines[i]; \
+				if ($$0 ~ /^##@/) { \
+					section = substr($$0, 5); \
+				} else if ($$0 ~ /^[a-zA-Z0-9_.-]+:.*##/) { \
+					split($$0, parts, ":.*##"); \
+					if (section != "") printf "\n\033[1m%s\033[0m\n", section; \
+					section = ""; \
+					printf "  \033[36m%-*s\033[0m %s\n", width, parts[1], parts[2]; \
+				} \
+			} \
+		}' $(MAKEFILE_LIST)
+	@printf "\n\033[1mVariables:\033[0m\n"
+	@printf "  \033[36m%-17s\033[0m %s\n" "BUILD_ROOT" "External build cache (currently $(BUILD_ROOT))"
+	@printf "  \033[36m%-17s\033[0m %s\n" "CARGO_TARGET_DIR" "Cargo target directory (currently $(CARGO_TARGET_DIR))"
+	@printf "  \033[36m%-17s\033[0m %s\n" "SWIFT_SCRATCH" "SwiftPM scratch path (currently $(SWIFT_SCRATCH))"
+	@printf "  \033[36m%-17s\033[0m %s\n" "BINDIR" "Install destination (currently $(BINDIR))"
