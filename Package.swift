@@ -37,7 +37,7 @@ let package = Package(
         .target(name: "TsumugiNative", dependencies: [
             "TsumugiCore", "TsumugiAudio", "TsumugiAppleSpeech", "TsumugiStorage", "TsumugiDiarization",
         ]),
-        // stdio JSON-RPC worker (SPEC_TUI.md): wire DTO projection, framing,
+        // stdio JSON-RPC worker: wire DTO projection, framing,
         // dispatcher, session bridge. Consumes only public Core/Native API.
         .target(name: "TsumugiRPC", dependencies: [
             "TsumugiCore", "TsumugiNative", "TsumugiStorage", "TsumugiAudio",
@@ -59,5 +59,5 @@ let package = Package(
         .testTarget(name: "TsumugiRPCTests", dependencies: ["TsumugiRPC", "TsumugiWorker", "TsumugiCore"]),
         .testTarget(name: "TsumugiIntegrationTests", dependencies: ["TsumugiNative", "TsumugiCore"]),
     ],
-    swiftLanguageVersions: [.v6]
+    swiftLanguageModes: [.v6]
 )

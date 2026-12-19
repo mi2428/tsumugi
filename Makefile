@@ -17,29 +17,53 @@ CARGO ?= cargo
 SWIFT ?= swift
 INSTALL_BIN ?= install
 
+# Keep real home/build paths out of release binaries. Remapping the home
+# prefix covers both the checkout and the external Cargo/SwiftPM caches.
+RUST_REMAP := --remap-path-prefix=$(HOME)=/build
+RUSTFLAGS += $(RUST_REMAP)
 export CARGO_TARGET_DIR
+export RUSTFLAGS
 
 ##@ Getting started
 
 .PHONY: build
-build: build-rust build-worker ## Build release binaries into BUILD_ROOT
+build: build-rust build-worker build-dev verify-binaries ## Build release binaries into BUILD_ROOT
 
 .PHONY: build-rust
 build-rust: ## Build the Rust TUI (release)
 	@mkdir -p "$(CARGO_TARGET_DIR)"
 	$(CARGO) build --release -p shiina
+	@if command -v strip >/dev/null; then strip -S "$(CARGO_TARGET_DIR)/release/shiina"; fi
 
 .PHONY: build-worker
 build-worker: ## Build the Swift tsumugi-worker (release)
 	@mkdir -p "$(SWIFT_SCRATCH)"
 	$(SWIFT) build -c release --product tsumugi-worker --scratch-path "$(SWIFT_SCRATCH)"
+	@if command -v strip >/dev/null; then strip -S "$(SWIFT_SCRATCH)/release/tsumugi-worker"; fi
+
+.PHONY: build-dev
+build-dev: ## Build the tsumugi-dev asset/verification CLI (release)
+	@mkdir -p "$(SWIFT_SCRATCH)"
+	$(SWIFT) build -c release --product tsumugi-dev --scratch-path "$(SWIFT_SCRATCH)"
+	@if command -v strip >/dev/null; then strip -S "$(SWIFT_SCRATCH)/release/tsumugi-dev"; fi
+
+.PHONY: verify-binaries
+verify-binaries: ## Fail if a release binary contains the local home path
+	@for binary in "$(CARGO_TARGET_DIR)/release/shiina" "$(SWIFT_SCRATCH)/release/tsumugi-worker" "$(SWIFT_SCRATCH)/release/tsumugi-dev"; do \
+		if strings "$$binary" | grep -F -q "$(HOME)"; then \
+			printf 'refusing to ship %s: embedded path %s\n' "$$binary" "$(HOME)" >&2; \
+			exit 1; \
+		fi; \
+	done
+	@printf 'binary privacy check: ok\n'
 
 .PHONY: install
-install: build ## Install shiina and tsumugi-worker into BINDIR
+install: build ## Install shiina, tsumugi-worker, and tsumugi-dev into BINDIR
 	@mkdir -p "$(BINDIR)"
 	$(INSTALL_BIN) -m 0755 "$(CARGO_TARGET_DIR)/release/shiina" "$(BINDIR)/shiina"
 	$(INSTALL_BIN) -m 0755 "$(SWIFT_SCRATCH)/release/tsumugi-worker" "$(BINDIR)/tsumugi-worker"
-	@printf 'installed: %s/shiina, %s/tsumugi-worker\n' "$(BINDIR)" "$(BINDIR)"
+	$(INSTALL_BIN) -m 0755 "$(SWIFT_SCRATCH)/release/tsumugi-dev" "$(BINDIR)/tsumugi-dev"
+	@printf 'installed: %s/shiina, %s/tsumugi-worker, %s/tsumugi-dev\n' "$(BINDIR)" "$(BINDIR)" "$(BINDIR)"
 
 .PHONY: env
 env: ## Print resolved build and install paths
@@ -88,7 +112,7 @@ help: ## Show this help message
 			} \
 		}' $(MAKEFILE_LIST)
 	@printf "\n\033[1mVariables:\033[0m\n"
-	@printf "  \033[36m%-17s\033[0m %s\n" "BUILD_ROOT" "External build cache (currently $(BUILD_ROOT))"
-	@printf "  \033[36m%-17s\033[0m %s\n" "CARGO_TARGET_DIR" "Cargo target directory (currently $(CARGO_TARGET_DIR))"
-	@printf "  \033[36m%-17s\033[0m %s\n" "SWIFT_SCRATCH" "SwiftPM scratch path (currently $(SWIFT_SCRATCH))"
-	@printf "  \033[36m%-17s\033[0m %s\n" "BINDIR" "Install destination (currently $(BINDIR))"
+	@printf "  \033[36m%-18s\033[0m %s\n" "BUILD_ROOT" "External build cache (currently $(BUILD_ROOT))"
+	@printf "  \033[36m%-18s\033[0m %s\n" "CARGO_TARGET_DIR" "Cargo target directory (currently $(CARGO_TARGET_DIR))"
+	@printf "  \033[36m%-18s\033[0m %s\n" "SWIFT_SCRATCH" "SwiftPM scratch path (currently $(SWIFT_SCRATCH))"
+	@printf "  \033[36m%-18s\033[0m %s\n" "BINDIR" "Install destination (currently $(BINDIR))"
