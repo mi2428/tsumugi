@@ -1,5 +1,5 @@
 {"jsonrpc":"2.0","id":"1","method":"initialize","params":{"protocolVersion":1,"client":{"name":"shiina","version":"0.1.0"}}}
-{"jsonrpc":"2.0","id":"1","result":{"protocolVersion":1,"workerVersion":"0.1.0","coreSchemaVersion":1,"mock":false,"capabilities":{"locales":["ja-JP","en-US"],"diarization":true,"microphone":true,"audioLevels":true,"spectrum":false}}}
+{"jsonrpc":"2.0","id":"1","result":{"protocolVersion":1,"workerVersion":"0.1.0","coreSchemaVersion":1,"mock":false,"capabilities":{"locales":["ja-JP","en-US"],"diarization":true,"microphone":true,"audioLevels":true,"spectrum":true}}}
 {"jsonrpc":"2.0","id":"2","method":"sources.list","params":{}}
 {"jsonrpc":"2.0","id":"2","result":{"sources":[{"kind":"application","id":"process-42","displayName":"Zoom Workplace","bundleID":"us.zoom.xos","pid":42},{"kind":"inputDevice","id":"BlackHole 2ch","displayName":"BlackHole 2ch","deviceUID":"BlackHole2ch.uid"}]}}
 {"jsonrpc":"2.0","id":"3","method":"preflight.check","params":{"config":{"localeIdentifier":"ja-JP","remote":{"kind":"bundleID","bundleID":"us.zoom.xos"},"microphoneDeviceUID":null,"diarization":"off","storage":{"enabled":true}}}}

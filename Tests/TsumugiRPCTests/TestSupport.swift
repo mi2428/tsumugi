@@ -108,6 +108,7 @@ actor FakeSession: RPCSession {
     private(set) var stopCount = 0
     var failPrepareWith: TsumugiError?
     var levels: [AudioLevelReading] = []
+    var spectra: [SpectrumReading] = []
 
     init(sessionID: UUID = UUID()) {
         self.sessionID = sessionID
@@ -184,6 +185,14 @@ actor FakeSession: RPCSession {
 
     func currentAudioLevels() -> [AudioLevelReading] {
         levels
+    }
+
+    func currentSpectrum() -> [SpectrumReading] {
+        spectra
+    }
+
+    func setSpectra(_ readings: [SpectrumReading]) {
+        spectra = readings
     }
 }
 

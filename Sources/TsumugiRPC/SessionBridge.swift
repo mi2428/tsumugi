@@ -23,6 +23,7 @@ public protocol RPCSession: Actor {
     func snapshot() async -> SessionSnapshot
     func bridgeSubscribe(resumeAfter: Int64?, policy: SubscriptionPolicy) -> BridgeSubscription
     func currentAudioLevels() -> [AudioLevelReading]
+    func currentSpectrum() -> [SpectrumReading]
 }
 
 /// Bridge-level view of the Core atomic snapshot+subscribe boundary
@@ -463,14 +464,17 @@ public actor SessionBridge {
         let generation = active.generation
         let subscription = active.subscription
         let id = active.id
+        let wireConfig = active.wireConfig
         active.forwardTask = Task {
-            await forward(subscription, sessionID: id, generation: generation)
+            await forward(
+                subscription, sessionID: id, generation: generation, wireConfig: wireConfig)
         }
         self.active = active
     }
 
     private func forward(
-        _ subscription: BridgeSubscription, sessionID: UUID, generation: Int
+        _ subscription: BridgeSubscription, sessionID: UUID, generation: Int,
+        wireConfig: WireSessionConfig
     ) async {
         forwardStates[generation] = ForwardState()
         // Periodic partial flush: coalesced partials must still reach the
@@ -494,14 +498,17 @@ public actor SessionBridge {
             case .segmentUpsert(let segment):
                 dropPartial(segment.id, generation: generation)
                 await flushPartials(generation: generation)
-                await emitSessionEvent(event, generation: generation)
+                await emitSessionEvent(
+                    event, generation: generation, wireConfig: wireConfig)
             case .segmentRemove(let segmentID, _, _):
                 dropPartial(segmentID, generation: generation)
                 await flushPartials(generation: generation)
-                await emitSessionEvent(event, generation: generation)
+                await emitSessionEvent(
+                    event, generation: generation, wireConfig: wireConfig)
             default:
                 await flushPartials(generation: generation)
-                await emitSessionEvent(event, generation: generation)
+                await emitSessionEvent(
+                    event, generation: generation, wireConfig: wireConfig)
             }
         }
         flushTask.cancel()
@@ -545,14 +552,17 @@ public actor SessionBridge {
         forwardStates[generation] = state
     }
 
-    private func emitSessionEvent(_ event: SessionEvent, generation: Int) async {
+    private func emitSessionEvent(
+        _ event: SessionEvent, generation: Int, wireConfig: WireSessionConfig
+    ) async {
         guard var state = forwardStates[generation] else { return }
         state.deliverySequence += 1
         forwardStates[generation] = state
         await enqueue(
             WireEventProjection.notificationLine(
                 event, generation: generation,
-                deliverySequence: state.deliverySequence))
+                deliverySequence: state.deliverySequence,
+                configurationOverride: wireConfig))
     }
 
     private func enqueue(_ line: String) async {
@@ -585,6 +595,10 @@ public actor SessionBridge {
     private func spawnAudioTask(session: any RPCSession, id: UUID) -> Task<Void, Never> {
         let interval = intervals.audioNanos
         return Task {
+            // The poll cadence is faster than the chunk cadence; never resend
+            // an unchanged spectrum frame or clients cannot tell live data
+            // from a frozen capture.
+            var lastSpectrumAt: [String: Int64] = [:]
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: interval)
                 guard self.isActive(id: id) else { return }
@@ -593,6 +607,15 @@ public actor SessionBridge {
                         key: "audio:\(reading.source.rawValue)",
                         params: wireTelemetryAudio(sessionID: id, reading: reading),
                         method: "telemetry.audio")
+                }
+                for reading in await session.currentSpectrum() {
+                    let key = "spectrum:\(reading.source.rawValue)"
+                    guard lastSpectrumAt[key] != reading.atNs else { continue }
+                    lastSpectrumAt[key] = reading.atNs
+                    await self.setVolatile(
+                        key: key,
+                        params: wireTelemetrySpectrum(sessionID: id, reading: reading),
+                        method: "telemetry.spectrum")
                 }
             }
         }

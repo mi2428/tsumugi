@@ -330,6 +330,80 @@ final class DispatchLifecycleTests: XCTestCase {
         _ = await harness.shutdownWriter()
     }
 
+    func testSessionStartedEchoesAcceptedWireConfig() async {
+        let harness = TestHarness()
+        await harness.request(
+            "i", method: "initialize", params: .object(["protocolVersion": .int(1), "client": .object([:])]))
+        _ = await harness.sink.waitForCount(1, timeout: timeout)
+        var config = sessionStartConfig().objectValue!
+        var inner = config["config"]?.objectValue ?? [:]
+        inner["remote"] = .object([
+            "kind": .string("file"),
+            "path": .string("/tmp/sample.m4a"),
+            "pace": .string("asFastAsPossible"),
+        ])
+        config["config"] = .object(inner)
+        await harness.request("1", method: "session.start", params: .object(config))
+        let lines = await harness.sink.waitForCount(4, timeout: timeout) ?? []
+        let started = notifications(in: lines, method: "session.event").first {
+            $0["event"]?["type"] == .string("session.started")
+        }
+        let remote = started?["event"]?["payload"]?["configuration"]?["remote"]
+        XCTAssertEqual(remote?["kind"], .string("file"))
+        XCTAssertEqual(remote?["path"], .string("/tmp/sample.m4a"))
+        XCTAssertEqual(remote?["pace"], .string("asFastAsPossible"))
+        _ = await harness.shutdownWriter()
+    }
+
+    func testSpectrumTelemetryIsEmittedOncePerFrame() async {
+        let harness = TestHarness()
+        await harness.request(
+            "i", method: "initialize", params: .object(["protocolVersion": .int(1), "client": .object([:])]))
+        _ = await harness.sink.waitForCount(1, timeout: timeout)
+        await harness.request("1", method: "session.start", params: sessionStartConfig())
+        _ = await harness.sink.waitForCount(2, timeout: timeout)
+        guard let session = await harness.maker.lastSession else {
+            return XCTFail("fake session must exist")
+        }
+        let streamID = UUID()
+        await session.setSpectra([
+            SpectrumReading(
+                source: .remote, streamID: streamID, bins: [0.1, 0.9], atNs: 1_000_000_000)
+        ])
+
+        var frames: [JSONValue] = []
+        for _ in 0..<100 {
+            frames = notifications(in: harness.sink.current, method: "telemetry.spectrum")
+            if !frames.isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(frames.count, 1)
+        let params = frames.first
+        XCTAssertEqual(params?["streamId"], .string(streamID.uuidString.lowercased()))
+        XCTAssertEqual(params?["source"], .string("remote"))
+        XCTAssertEqual(params?["atNs"], .int(1_000_000_000))
+        XCTAssertEqual(params?["bins"]?.arrayValue?.count, 2)
+
+        // The bridge polls faster than chunks arrive; an unchanged frame must
+        // not be resent.
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(
+            notifications(in: harness.sink.current, method: "telemetry.spectrum").count, 1)
+
+        await session.setSpectra([
+            SpectrumReading(
+                source: .remote, streamID: streamID, bins: [0.2, 0.8], atNs: 1_020_000_000)
+        ])
+        for _ in 0..<100 {
+            frames = notifications(in: harness.sink.current, method: "telemetry.spectrum")
+            if frames.count >= 2 { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(frames.count, 2)
+        XCTAssertEqual(frames.last?["atNs"], .int(1_020_000_000))
+        _ = await harness.shutdownWriter()
+    }
+
     func testPreflightReportsAssetsAndUnknownPermissions() async {
         let harness = TestHarness()
         await harness.request(

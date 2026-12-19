@@ -62,7 +62,7 @@ fn lifecycle_initialize_result_shape() {
     assert_eq!(init.capabilities.locales, vec!["ja-JP", "en-US"]);
     assert!(init.capabilities.diarization);
     assert!(init.capabilities.audio_levels);
-    assert!(!init.capabilities.spectrum);
+    assert!(init.capabilities.spectrum);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn encode_initialize_result_semantically_matches_fixture() {
             diarization: true,
             microphone: true,
             audio_levels: true,
-            spectrum: false,
+            spectrum: true,
             extra: Value::Null,
         },
     };

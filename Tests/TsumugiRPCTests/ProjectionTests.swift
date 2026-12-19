@@ -89,6 +89,76 @@ final class ProjectionTests: XCTestCase {
         XCTAssertEqual(shutdownResult?["accepted"], .bool(true))
     }
 
+    /// Frozen spectrum.jsonl decodes with the documented camelCase shape, and
+    /// wireTelemetrySpectrum emits the same shape (bins 1..64, values 0..1).
+    func testTelemetrySpectrumShape() throws {
+        let frames = try TestPaths.fixture("spectrum.jsonl")
+        XCTAssertGreaterThanOrEqual(frames.count, 2)
+        for frame in frames {
+            XCTAssertEqual(frame["method"], .string("telemetry.spectrum"))
+            let params = try XCTUnwrap(frame["params"])
+            let keys = Set((params.objectValue ?? [:]).keys)
+            XCTAssertEqual(
+                keys, Set(["sessionId", "streamId", "source", "atNs", "bins"]))
+            let bins = try XCTUnwrap(params["bins"]?.arrayValue)
+            XCTAssertGreaterThanOrEqual(bins.count, 1)
+            XCTAssertLessThanOrEqual(bins.count, 64)
+            for bin in bins {
+                let value: Double
+                switch bin {
+                case .double(let double): value = double
+                case .int(let int): value = Double(int)  // schema: JSON number
+                default: return XCTFail("bin must be a number: \(bin)")
+                }
+                XCTAssertGreaterThanOrEqual(value, 0)
+                XCTAssertLessThanOrEqual(value, 1)
+            }
+        }
+
+        let sessionID = UUID()
+        let streamID = UUID()
+        let bins = (0..<64).map { Double($0) / 64 }
+        let reading = SpectrumReading(
+            source: .microphone, streamID: streamID, bins: bins, atNs: 1_500_000_000)
+        let line = JSONValue.object([
+            "jsonrpc": .string(WireEnvelope.jsonrpc),
+            "method": .string("telemetry.spectrum"),
+            "params": wireTelemetrySpectrum(sessionID: sessionID, reading: reading),
+        ])
+        .serialized()
+        let parsed = try XCTUnwrap(JSONValue.parse(line))
+        XCTAssertEqual(parsed["method"], .string("telemetry.spectrum"))
+        let emitted = try XCTUnwrap(parsed["params"])
+        XCTAssertEqual(emitted["sessionId"], .string(sessionID.uuidString))
+        XCTAssertEqual(emitted["streamId"], .string(streamID.uuidString.lowercased()))
+        XCTAssertEqual(emitted["source"], .string("microphone"))
+        XCTAssertEqual(emitted["atNs"], .int(1_500_000_000))
+        let emittedBins = try XCTUnwrap(emitted["bins"]?.arrayValue)
+        XCTAssertEqual(emittedBins.count, bins.count)
+        for (emitted, expected) in zip(emittedBins, bins) {
+            let value: Double
+            switch emitted {
+            case .double(let double): value = double
+            case .int(let int): value = Double(int)  // JSON round-trip of 0.0
+            default: return XCTFail("bin must be a number: \(emitted)")
+            }
+            XCTAssertEqual(value, expected, accuracy: 1e-12)
+        }
+
+        struct SpectrumTelemetry: Decodable {
+            let sessionId: String
+            let streamId: String
+            let source: String
+            let atNs: Int64
+            let bins: [Double]
+        }
+        let decoded = try emitted.decoded(as: SpectrumTelemetry.self)
+        XCTAssertEqual(decoded.sessionId, sessionID.uuidString)
+        XCTAssertEqual(decoded.bins.count, 64)
+        XCTAssertEqual(decoded.bins.first, 0)
+        XCTAssertEqual(decoded.bins.last, 63.0 / 64)
+    }
+
     func testSegmentUpsertRoundTripsThroughCore() throws {
         let frames = try TestPaths.fixture("lifecycle.jsonl")
         let events = frames.filter { $0["method"]?.stringValue == "session.event" }

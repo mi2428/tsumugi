@@ -247,7 +247,10 @@ public func wireSegment(_ segment: TsumugiCore.TranscriptSegment) -> JSONValue {
 
 public enum WireEventProjection {
     /// Flat payload discriminated by the returned dotted event type string.
-    public static func payload(_ event: TsumugiCore.SessionEvent) -> (type: String, payload: JSONValue) {
+    public static func payload(
+        _ event: TsumugiCore.SessionEvent,
+        configurationOverride: WireSessionConfig? = nil
+    ) -> (type: String, payload: JSONValue) {
         switch event.payload {
         case .sessionStarted(let started):
             return (
@@ -255,7 +258,10 @@ public enum WireEventProjection {
                 .object([
                     "actualSources": .array(started.actualSources.map { wireAudioSource($0) }),
                     "startWallTime": .string(rfc3339(started.startWallTime)),
-                    "configuration": wireConfig(from: started.configuration).jsonValue,
+                    // Echo the accepted wire config (file pace included);
+                    // Core's SessionConfiguration has no pace field.
+                    "configuration": (configurationOverride
+                        ?? wireConfig(from: started.configuration)).jsonValue,
                 ])
             )
         case .stateChanged(let state, let reason):
@@ -354,9 +360,10 @@ public enum WireEventProjection {
 
     /// `session.event` params object: {generation, deliverySequence, event}.
     public static func envelope(
-        _ event: TsumugiCore.SessionEvent, generation: Int, deliverySequence: Int
+        _ event: TsumugiCore.SessionEvent, generation: Int, deliverySequence: Int,
+        configurationOverride: WireSessionConfig? = nil
     ) -> JSONValue {
-        let (type, payload) = payload(event)
+        let (type, payload) = payload(event, configurationOverride: configurationOverride)
         return .object([
             "generation": .int(Int64(generation)),
             "deliverySequence": .int(Int64(deliverySequence)),
@@ -372,9 +379,12 @@ public enum WireEventProjection {
     }
 
     public static func notificationLine(
-        _ event: TsumugiCore.SessionEvent, generation: Int, deliverySequence: Int
+        _ event: TsumugiCore.SessionEvent, generation: Int, deliverySequence: Int,
+        configurationOverride: WireSessionConfig? = nil
     ) -> String {
-        let params = envelope(event, generation: generation, deliverySequence: deliverySequence)
+        let params = envelope(
+            event, generation: generation, deliverySequence: deliverySequence,
+            configurationOverride: configurationOverride)
         return JSONValue.object([
             "jsonrpc": .string(WireEnvelope.jsonrpc),
             "method": .string("session.event"),
@@ -396,6 +406,18 @@ public func wireTelemetryAudio(
         "atNs": .int(reading.atNs),
         "rmsDbfs": optDouble(reading.rmsDbfs),
         "peakDbfs": optDouble(reading.peakDbfs),
+    ])
+}
+
+public func wireTelemetrySpectrum(
+    sessionID: UUID, reading: TsumugiCore.SpectrumReading
+) -> JSONValue {
+    .object([
+        "sessionId": .string(sessionID.uuidString),
+        "streamId": wireUUID(reading.streamID),
+        "source": .string(reading.source.rawValue),
+        "atNs": .int(reading.atNs),
+        "bins": .array(reading.bins.map { .double($0) }),
     ])
 }
 
@@ -458,7 +480,7 @@ public func wireInitializeResult(
             "diarization": .bool(true),
             "microphone": .bool(true),
             "audioLevels": .bool(true),
-            "spectrum": .bool(false),
+            "spectrum": .bool(true),
         ]),
     ])
 }
