@@ -1,4 +1,4 @@
-// Session bridge (SPEC_TUI 4.2-4.4, 8): maps wire config -> Core session,
+// Session bridge: maps wire config -> Core session,
 // owns the session directory + journal when storage is enabled, drives the
 // session lifecycle, and forwards Core events to the wire. Subscribes on the
 // Core atomic snapshot+subscribe boundary BEFORE the session.start response
@@ -117,7 +117,7 @@ enum ProcessMetrics {
 }
 
 /// Wire capture selection -> Core selection + file pace (pace lives on the
-/// capture adapter, not on Core's CaptureSelection; SPEC_TUI 4.2).
+/// capture adapter, not on Core's CaptureSelection; the stdio JSON-RPC profile 4.2).
 public func coreCaptureSelectionWithPace(
     _ wire: WireCaptureSelection
 ) -> (selection: TsumugiCore.CaptureSelection, filePace: FileAudioCapture.Pace) {
@@ -156,6 +156,7 @@ public actor SessionBridge {
         var subscription: BridgeSubscription
         var forwardingStarted = false
         var stopping = false
+        var stopTask: Task<Void, Never>?
         var forwardTask: Task<Void, Never>?
         var audioTask: Task<Void, Never>?
         var metricsTask: Task<Void, Never>?
@@ -289,7 +290,7 @@ public actor SessionBridge {
         }
         self.active?.stopping = true
         let session = active.session
-        Task { await session.stop() }
+        self.active?.stopTask = Task { await session.stop() }
         return .result(.object([
             "sessionId": wireUUID(active.id),
             "accepted": .bool(true),
@@ -342,7 +343,7 @@ public actor SessionBridge {
             return lhs.id.uuidString < rhs.id.uuidString
         }
         // Live retained tail: newest-first selection, then time order,
-        // max 1000 segments / 4 MiB (SPEC_TUI 4.4).
+        // max 1000 segments / 4 MiB.
         var kept = Array(ordered.suffix(1000))
         var truncated = kept.count < ordered.count
         var truncatedBeforeNs: Int64?
@@ -404,7 +405,11 @@ public actor SessionBridge {
                         code: "unsupportedCapability", recoverable: true,
                         userAction: "start a session with storage enabled")))
         }
-        try? await journal.flush()
+        do {
+            try await journal.flush()
+        } catch {
+            return .error(storageFailure("journal flush failed"))
+        }
         guard case let events = (try? JSONLJournal.read(url: directory.appendingPathComponent("events.jsonl")))
             ?? ([], false, []),
             !events.0.isEmpty
@@ -433,15 +438,19 @@ public actor SessionBridge {
             }
         }
         let path: URL
-        switch rawFormat {
-        case "md":
-            path = directory.appendingPathComponent("transcript.md")
-            try? SessionStorage.writeMarkdown(to: directory, segments: segments, gaps: gaps)
-        case "srt":
-            path = directory.appendingPathComponent("transcript.srt")
-            try? SessionStorage.writeSRT(to: directory, segments: segments)
-        default:
-            path = directory.appendingPathComponent("events.jsonl")
+        do {
+            switch rawFormat {
+            case "md":
+                path = directory.appendingPathComponent("transcript.md")
+                try SessionStorage.writeMarkdown(to: directory, segments: segments, gaps: gaps)
+            case "srt":
+                path = directory.appendingPathComponent("transcript.srt")
+                try SessionStorage.writeSRT(to: directory, segments: segments)
+            default:
+                path = directory.appendingPathComponent("events.jsonl")
+            }
+        } catch {
+            return .error(storageFailure("export write failed: \(error)"))
         }
         return .result(.object([
             "sessionId": wireUUID(target.id),
@@ -455,7 +464,7 @@ public actor SessionBridge {
 
     /// Called by the dispatcher after the response for `method` was written.
     /// Starts the forwarding task, which is what orders the response before
-    /// the initial session notifications (SPEC_TUI 4.3).
+    /// the initial session notifications.
     public func afterResponse(method: String) async {
         guard method == "session.start" || method == "session.snapshot" else { return }
         guard var active else { return }
@@ -520,7 +529,7 @@ public actor SessionBridge {
 
     /// Synchronous state transition; delivery counters and pending partials
     /// all live on the actor, so the flush timer and the forwarding loop
-    /// share one serialized view (SPEC_TUI 4.4 coalescing).
+    /// share one serialized view.
     private func offerPartial(_ id: UUID, revision: Int64, event: SessionEvent, generation: Int) {
         guard var state = forwardStates[generation] else { return }
         if let index = state.pending.firstIndex(where: { $0.id == id }) {
@@ -703,7 +712,16 @@ public actor SessionBridge {
         flushTasks.removeAll()
         forwardStates.removeAll()
         let session = active.session
-        await withDeadline(seconds: deadlineSeconds) { await session.stop() }
+        let stopOperation: @Sendable () async -> Bool = {
+            if let stopTask = active.stopTask {
+                await stopTask.value
+            } else {
+                await session.stop()
+            }
+            return true
+        }
+        let completed = await withTimeout(seconds: deadlineSeconds, stopOperation)
+        guard completed == true else { return false }
         if let journal = active.journal {
             try? await journal.flush()
             try? await journal.close()
@@ -722,23 +740,14 @@ public actor SessionBridge {
         return try? configValue.decoded(as: WireSessionConfig.self)
     }
 
+    private func storageFailure(_ message: String) -> RPCError {
+        RPCError(
+            code: -32007, message: message,
+            data: RPCErrorData(code: "storageFailure", recoverable: false))
+    }
+
     private func toTsumugiError(_ error: Error) -> TsumugiError {
         error as? TsumugiError
             ?? TsumugiError(code: .internalError, message: String(describing: error))
-    }
-}
-
-func withDeadline<T: Sendable>(
-    seconds: Double, _ operation: @escaping @Sendable () async -> T
-) async -> T? {
-    await withTaskGroup(of: T?.self) { group in
-        group.addTask { await operation() }
-        group.addTask {
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            return nil
-        }
-        let first = await group.next() ?? nil
-        group.cancelAll()
-        return first
     }
 }
