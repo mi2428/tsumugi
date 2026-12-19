@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://tsumugi.local/protocol/v1/wire.schema.json",
+  "$id": "https://tsumugi.example/protocol/v1/wire.schema.json",
   "title": "tsumugi worker wire protocol v1",
   "description": "JSON-RPC 2.0 over stdio, one JSON object per line, LF-terminated, UTF-8, max 4 MiB per frame excluding LF. Field names camelCase. UUIDs are strings. Times: RFC3339 UTC strings for wall clock, Int64 nanoseconds (JSON integers) for session-relative time. Additional properties are allowed (forward-compatible) unless stated.",
   "$defs": {
