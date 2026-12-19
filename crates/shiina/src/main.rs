@@ -142,7 +142,6 @@ async fn async_run(opts: CliOptions) -> Result<(), ExitCode> {
         shiina::rpc::client::RpcClient::spawn(worker.stdout, worker.stdin);
 
     let mut app = AppState::new(opts.locale.clone(), opts.reduced_motion, opts.fps, theme);
-    app.speakers_enabled = opts.diarization == "streaming";
     app.conn = shiina::app::ConnState::Handshaking;
 
     let init_params = serde_json::to_value(InitializeParams {

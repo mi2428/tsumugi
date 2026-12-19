@@ -494,7 +494,6 @@ fn build_transcript_lines(
             (start_s / 60) % 60,
             start_s % 60
         );
-        let color = seg.speaker_color(&app.theme);
         let selected = app.selected_segment.as_deref() == Some(seg.id.as_str());
         while let Some(m) = marker_iter.peek() {
             if m.key.start_ns < seg.time.start_ns {
@@ -513,8 +512,6 @@ fn build_transcript_lines(
         let wall = app
             .session_started_at
             .map(|t0| wall_clock(t0 + seg.time.start_ns as f64 / 1_000_000_000.0));
-        // Fixed-width duration column keeps the badge and body aligned when
-        // utterances range from 0.5s to tens of seconds.
         // Five cells cover every realistic utterance (up to 99.9s in tenths,
         // then compact m/s); longer spans do not widen the common column.
         let duration = format!(
@@ -529,7 +526,7 @@ fn build_transcript_lines(
         }
         stamp.push_str(separator);
         stamp.push_str(&duration);
-        let label_spans = segment_label_spans(seg, &stamp, theme, color, selected);
+        let label_spans = segment_label_spans(seg, &stamp, theme, selected);
         let label_width: usize = label_spans
             .iter()
             .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
@@ -632,7 +629,6 @@ fn segment_label_spans(
     seg: &TranscriptSegment,
     stamp: &str,
     theme: &crate::theme::Theme,
-    speaker: ratatui::style::Color,
     selected: bool,
 ) -> Vec<Span<'static>> {
     let (badge_fg, badge_bg) = match seg.source {
@@ -654,20 +650,6 @@ fn segment_label_spans(
     let badge_pad = 4usize.saturating_sub(UnicodeWidthStr::width(badge_text));
     if badge_pad > 0 {
         spans.push(Span::styled(" ".repeat(badge_pad), base));
-    }
-    if let Some(speaker_part) = seg.speaker_display() {
-        let speaker_part = if seg.speaker_final {
-            speaker_part
-        } else {
-            format!("{speaker_part} (speaker pending)")
-        };
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(
-            speaker_part,
-            style_for(theme, selected)
-                .fg(speaker)
-                .add_modifier(Modifier::BOLD),
-        ));
     }
     spans
 }
@@ -827,11 +809,6 @@ fn render_modal(f: &mut Frame, area: Rect, app: &AppState, kind: ModalKind) {
                 .unwrap_or_else(|| "-".to_string());
             let cpu = metrics.and_then(|m| m.cpu_percent).unwrap_or(0.0);
             let rss = metrics.and_then(|m| m.rss_bytes).unwrap_or(0) as f64 / 1_048_576.0;
-            let speakers = if app.speakers_enabled {
-                format!("{} labeled", app.speaker_stats().len())
-            } else {
-                "off".to_string()
-            };
             let storage = app
                 .config
                 .as_ref()
@@ -850,7 +827,7 @@ fn render_modal(f: &mut Frame, area: Rect, app: &AppState, kind: ModalKind) {
                 )),
                 Line::from(Span::styled(
                     format!(
-                        "locale {}  |  capture {}  |  sources {}  |  speakers {speakers}",
+                        "locale {}  |  capture {}  |  sources {}",
                         app.locale,
                         capture_route(app),
                         app.sources.len()

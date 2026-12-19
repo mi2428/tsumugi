@@ -9,7 +9,6 @@ use crate::rpc::{client::TelemetrySlot, dto::SourceRecord};
 use crate::theme::Theme;
 use crate::transcript::{SortKey, TranscriptStore};
 use ratatui::layout::Rect;
-use ratatui::style::Color;
 use ratatui::text::Line;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use unicode_width::UnicodeWidthStr;
@@ -155,22 +154,12 @@ pub(crate) struct TranscriptCacheKey {
     pub(crate) wrap_width: u16,
 }
 
-#[derive(Debug, Clone)]
-pub struct SpeakerStat {
-    pub label: String,
-    pub color: Color,
-    pub talk_secs: u64,
-    pub last_end_ns: i64,
-    pub segments: usize,
-}
-
 #[derive(Debug)]
 pub struct AppState {
     pub theme: Theme,
     pub locale: String,
     pub reduced_motion: bool,
     pub fps: u32,
-    pub speakers_enabled: bool,
     pub conn: ConnState,
     pub caps: Option<Capabilities>,
     pub mock: bool,
@@ -295,7 +284,6 @@ impl AppState {
             now: 0.0,
             dirty: true,
             quit_requested: false,
-            speakers_enabled: false,
         }
     }
 
@@ -716,49 +704,6 @@ impl AppState {
             }
         }
         self.dirty = true;
-    }
-
-    /// Speaker summary from final transcript intervals; diarization-off runs
-    /// come back empty apart from the unknown bucket.
-    pub fn speaker_stats(&self) -> Vec<SpeakerStat> {
-        let mut order: Vec<String> = Vec::new();
-        let mut by_key: HashMap<String, SpeakerStat> = HashMap::new();
-        for (_, seg) in self.transcript.segments() {
-            if !seg.text_final {
-                continue;
-            }
-            let Some(label) = seg.speaker_display() else {
-                continue;
-            };
-            let key = match seg.speaker.kind {
-                crate::rpc::dto::SpeakerKind::Overlap => "__overlap".to_string(),
-                _ => seg
-                    .speaker
-                    .speaker_ids
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| label.clone()),
-            };
-            let color = seg.speaker_color(&self.theme);
-            let dur = (seg.time.end_ns - seg.time.start_ns).max(0) / 1_000_000_000;
-            let entry = by_key.entry(key.clone()).or_insert_with(|| {
-                order.push(key.clone());
-                SpeakerStat {
-                    label,
-                    color,
-                    talk_secs: 0,
-                    last_end_ns: 0,
-                    segments: 0,
-                }
-            });
-            entry.talk_secs += dur as u64;
-            entry.last_end_ns = entry.last_end_ns.max(seg.time.end_ns);
-            entry.segments += 1;
-        }
-        order
-            .into_iter()
-            .map(|k| by_key.remove(&k).unwrap())
-            .collect()
     }
 
     fn advance_meters(&mut self, now: f64) {

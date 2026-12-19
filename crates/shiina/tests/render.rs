@@ -12,7 +12,6 @@ const DIM: Color = Color::Rgb(166, 173, 200);
 const FG: Color = Color::Rgb(205, 214, 244);
 const BADGE_SYS_FG: Color = Color::Rgb(17, 17, 27);
 const BADGE_SYS_BG: Color = Color::Rgb(116, 199, 236);
-const SPEAKER1: Color = Color::Rgb(137, 180, 250);
 
 fn seg(id: &str, revision: i64, start_ns: i64, text: &str, text_final: bool) -> TranscriptSegment {
     TranscriptSegment {
@@ -173,7 +172,6 @@ fn renders_at_100x30() {
         flat.contains("おはようございます。"),
         "CJK text missing:\n{text}"
     );
-    assert!(flat.contains("Speaker01"), "speaker label missing:\n{text}");
     assert!(
         flat.contains("ANSI"),
         "sanitized text should keep visible chars:\n{text}\n---flat---\n{flat}"
@@ -270,7 +268,7 @@ fn transcript_source_filter_hides_other_source() {
 }
 
 #[test]
-fn wrap_cache_hit_does_not_duplicate_speaker_label_and_stays_bounded() {
+fn wrap_cache_hit_stays_bounded() {
     let mut app = app_with_transcript();
     // First render sets wrap_width; later upserts therefore go through the
     // insert_wrapped cache path (not the render-time fallback).
@@ -283,8 +281,7 @@ fn wrap_cache_hit_does_not_duplicate_speaker_label_and_stays_bounded() {
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
 
-    let mut late = seg("late", 1, 9_000_000_000, "遅れて到着した発話です。", true);
-    late.speaker.speaker_ids = vec!["S3".to_string()];
+    let late = seg("late", 1, 9_000_000_000, "遅れて到着した発話です。", true);
     app.reduce(UiEvent::SessionEvent(envelope_with(late)));
     assert!(
         app.wrap_cache
@@ -423,10 +420,6 @@ fn renders_at_60x16() {
         last_nonempty_line(&text).starts_with(" 00:00:00"),
         "status time should survive small sizes:\n{text}"
     );
-    assert!(
-        text.contains("Speaker 01"),
-        "labels should survive small sizes:\n{text}"
-    );
 }
 
 #[test]
@@ -460,10 +453,6 @@ fn partial_segment_renders_italic_marker() {
     assert!(
         compact(&text).contains("まだ確定していない文字列"),
         "partial text visible:\n{text}"
-    );
-    assert!(
-        text.contains("speaker pending"),
-        "pending speaker label:\n{text}"
     );
 }
 
@@ -589,18 +578,6 @@ fn source_badge_cells_use_badge_colors() {
         assert_eq!(fg, BADGE_SYS_FG, "badge fg at dx={dx}");
         assert_eq!(bg, BADGE_SYS_BG, "badge bg at dx={dx}");
     }
-}
-
-#[test]
-fn speaker_label_cells_use_speaker_color_and_bold() {
-    let (t, _text) = draw_at(100, 30);
-    let (x, y) = find_text(&t, "Speaker 01").expect("speaker label");
-    let (fg, _bg, modifier) = cell_at(&t, x, y);
-    assert_eq!(fg, SPEAKER1, "speaker label must use the S1 palette color");
-    assert!(
-        modifier.contains(Modifier::BOLD),
-        "speaker label must be bold"
-    );
 }
 
 #[test]
@@ -775,20 +752,21 @@ fn wrapped_inline_text_hangs_under_the_body_column() {
         "wrap-long",
         1,
         10_000_000_000,
-        "START word word word word word word word word word word word ZZZEND",
+        "START word word word word word word word word word word word ¤",
         true,
     );
     long.time.end_ns = long.time.start_ns + 2_000_000_000;
     app.reduce(UiEvent::SessionEvent(envelope_with(long)));
     app.reduce(UiEvent::Resized {
-        width: 100,
+        width: 80,
         height: 40,
     });
     app.dirty = true;
-    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
     terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
     let (start_x, _) = find_text(&terminal, "START").expect("first body line");
-    let (_, end_y) = find_text(&terminal, "ZZZEND").expect("wrapped body line");
+    let (_, end_y) = find_text(&terminal, "¤")
+        .unwrap_or_else(|| panic!("wrapped body line missing\n{}", buffer_to_string(&terminal)));
     let area = terminal.backend().size().unwrap();
     let first_x = (1..area.width - 1)
         .find(|&x| {
@@ -972,6 +950,39 @@ fn transcript_columns_align_for_different_durations() {
         short_x, long_x,
         "body text must start on the same column regardless of duration"
     );
+}
+
+#[test]
+fn speaker_labels_are_never_displayed() {
+    let mut app = app_with_transcript();
+    let mut mic = seg("mic-self", 1, 10_000_000_000, "マイク入力", false);
+    mic.source = AudioSourceKind::Microphone;
+    mic.speaker = SpeakerAttribution {
+        kind: SpeakerKind::Self_,
+        speaker_ids: vec![],
+        confidence: None,
+        display_name: None,
+    };
+    mic.speaker_final = false;
+    app.reduce(UiEvent::SessionEvent(envelope_with(mic)));
+    app.reduce(UiEvent::Resized {
+        width: 100,
+        height: 40,
+    });
+    app.dirty = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal.draw(|f| shiina::ui::render(f, &mut app)).unwrap();
+    let text = buffer_to_string(&terminal);
+    assert!(
+        compact(&text).contains("マイク入力"),
+        "mic body missing:\n{text}"
+    );
+    for label in ["Self (assumed)", "speaker pending", "Speaker 01"] {
+        assert!(
+            !text.contains(label),
+            "speaker labels must not be displayed: {label}:\n{text}"
+        );
+    }
 }
 
 #[test]
