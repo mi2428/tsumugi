@@ -54,7 +54,20 @@ final class AppleSpeechStream: SpeechRecognitionStream, @unchecked Sendable {
         var continuationRef: AsyncStream<AnalyzerInput>.Continuation!
         let input = AsyncStream<AnalyzerInput> { continuationRef = $0 }
         self.inputContinuation = continuationRef
-        self.analyzer = SpeechAnalyzer(inputSequence: input, modules: [transcriber])
+        // The system's default simultaneous-analysis budget is conservative
+        // and can leave a second source (e.g. MIC while SYSTEM is speaking)
+        // without resources. Two local transcribers with the same locale share
+        // model assets, so ask macOS 27+ to ignore that budget.
+        let options: SpeechAnalyzer.Options?
+        if #available(macOS 27.0, *) {
+            options = SpeechAnalyzer.Options(
+                priority: .userInitiated, modelRetention: .whileInUse,
+                ignoresResourceLimits: true)
+        } else {
+            options = nil
+        }
+        self.analyzer = SpeechAnalyzer(
+            inputSequence: input, modules: [transcriber], options: options)
 
         var resultRef: AsyncThrowingStream<ASRResult, Error>.Continuation!
         self.results = AsyncThrowingStream { resultRef = $0 }

@@ -45,8 +45,8 @@ impl Default for AudioMeter {
     }
 }
 
-/// Map dBFS to 0..1; `None`/invalid values map to `None` (missing is never
-/// treated as silence).
+/// Map dBFS to 0..1; `None`/invalid values have no level here. A received
+/// telemetry frame with `None` means silence and is handled by `push_sample`.
 pub fn map_dbfs(db: Option<f64>) -> Option<f64> {
     match db {
         Some(d) if d.is_finite() && (-120.0..=0.0).contains(&d) => {
@@ -72,14 +72,13 @@ impl AudioMeter {
         }
         self.last_at_ns = Some(at_ns);
         self.last_sample_now = Some(now);
-        if let Some(db) = rms_dbfs.filter(|db| db.is_finite()) {
-            self.last_rms_dbfs = Some(db);
-        }
-        if let Some(t) = map_dbfs(rms_dbfs) {
-            self.target = t;
-        }
-        self.history
-            .push_back(map_dbfs(rms_dbfs).unwrap_or(self.target));
+        // A received telemetry frame with nil/out-of-range RMS means silence,
+        // not a missing sample: drive the meter to zero instead of holding
+        // the previous level forever while silent frames keep arriving.
+        let level = map_dbfs(rms_dbfs).unwrap_or(0.0);
+        self.target = level;
+        self.last_rms_dbfs = rms_dbfs.filter(|db| db.is_finite() && *db >= DBFS_FLOOR);
+        self.history.push_back(level);
         while self.history.len() > HISTORY_LEN {
             self.history.pop_front();
         }
@@ -213,6 +212,28 @@ mod tests {
             (1.0 - after_release) < after_attack,
             "release travel {amount:.3} should be less than attack travel {after_attack:.3}",
             amount = 1.0 - after_release
+        );
+    }
+
+    #[test]
+    fn silent_samples_release_the_meter() {
+        let mut m = meter();
+        m.push_sample(0.0, 0, Some(-6.0), Some(-3.0));
+        m.advance(0.1);
+        assert!(m.display > 0.5);
+        m.push_sample(1.0, 1, None, None);
+        assert_eq!(m.target, 0.0, "silence must clear the target");
+        assert!(
+            m.last_rms_dbfs.is_none(),
+            "silence must not keep the previous dBFS readout"
+        );
+        for i in 0..10 {
+            m.advance(1.2 + f64::from(i) * 0.1);
+        }
+        assert!(
+            m.display < 0.05,
+            "silent telemetry must release the bar: {}",
+            m.display
         );
     }
 
