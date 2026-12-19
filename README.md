@@ -15,9 +15,12 @@ streaming speaker diarization, packaged as a UI-independent Swift library.
 
 ## Build and install
 
+The Makefile keeps Cargo and SwiftPM build products outside the checkout and
+installs the runtime and asset-install CLI into `~/.local/bin` by default.
+
 ```sh
-cargo build -p shiina --release
-swift build -c release --product tsumugi-worker
+make            # show targets and paths
+make install    # build and install shiina, tsumugi-worker, tsumugi-dev
 ```
 
 Build products go to `~/.cache/tsumugi` unless `BUILD_ROOT` is overridden.
@@ -28,6 +31,12 @@ Use `make install PREFIX=/some/prefix` to change the install prefix.
 ```sh
 ~/.local/bin/shiina \
   --worker ~/.local/bin/tsumugi-worker
+```
+
+Install speech assets once with:
+
+```sh
+~/.local/bin/tsumugi-dev install --locale ja-JP
 ```
 
 Sessions start automatically. The status bar shows elapsed time on the left
