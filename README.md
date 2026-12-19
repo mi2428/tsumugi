@@ -1,43 +1,82 @@
 # tsumugi
 
-macOS-native, on-device real-time speech recognition (STT) with optional streaming speaker diarization, packaged as a UI-independent Swift library.
+macOS-native, on-device real-time speech recognition (STT) with optional
+streaming speaker diarization, packaged as a UI-independent Swift library.
 
-## Shiina
+## Requirements
 
-Shiina is the Ratatui terminal UI for the tsumugi wire protocol. It talks to
-the Swift `tsumugi-worker` over stdio and can also run against a deterministic
-mock worker for development.
+- macOS 26 or later. Full simultaneous SYS + MIC analysis uses the macOS 27
+  analyzer resource-limit override.
+- Microphone and Speech Recognition permissions for the hosting terminal app.
+- A terminal whose app declares `NSSpeechRecognitionUsageDescription` (or set
+  `SHIINA_TERMINAL_INFO_PLIST` to an Info.plist that does).
+- Speech assets for the selected locale installed by the worker or
+  `tsumugi-dev`.
 
-Build the TUI and the worker:
+## Build and install
 
 ```sh
 cargo build -p shiina --release
 swift build -c release --product tsumugi-worker
 ```
 
-Run:
+Build products go to `~/.cache/tsumugi` unless `BUILD_ROOT` is overridden.
+Use `make install PREFIX=/some/prefix` to change the install prefix.
+
+## Run
 
 ```sh
-./target/release/shiina --worker .build/release/tsumugi-worker
+~/.local/bin/shiina \
+  --worker ~/.local/bin/tsumugi-worker
 ```
 
-Capture from a file, optionally at full speed:
+Sessions start automatically. The status bar shows elapsed time on the left
+and the number of retained transcript segments on the right.
+
+Capture system audio plus the built-in microphone without saving:
 
 ```sh
-./target/release/shiina --worker .build/release/tsumugi-worker \
-  --file sample.m4a --pace asFastAsPossible
+~/.local/bin/shiina \
+  --worker ~/.local/bin/tsumugi-worker \
+  --system \
+  --mic BuiltInMicrophoneDevice \
+  --no-save
 ```
 
-Mock demo (requires the `mock` feature; the deterministic worker is a separate
-binary):
+Capture from a file at full speed:
 
 ```sh
-cargo build -p shiina --features mock
-./target/debug/shiina --worker ./target/debug/shiina-mock-worker
+~/.local/bin/shiina \
+  --worker ~/.local/bin/tsumugi-worker \
+  --file sample.m4a \
+  --pace asFastAsPossible \
+  --no-save
 ```
 
-Common options: `--theme auto|mocha|latte` (also `SHIINA_THEME` or
-`~/.config/shiina/config.toml`), `--fps 15|30|60`, `--reduced-motion`, and
-`--diarization streaming` (EXPERIMENTAL; enables the SPEAKERS panel with
-speaker talk-time stats). Sessions start automatically. The AUDIO pane shows
-power bars for the active FILE/SYSTEM source and the microphone.
+## Options
+
+- `--theme auto|mocha|latte` (`SHIINA_THEME`, `~/.config/shiina/config.toml`)
+- `--locale ja-JP|en-US`
+- `--system`, `--app BUNDLE_ID`, `--input-device UID`, or `--file PATH`
+- `--pace realtime|asFastAsPossible` for file input
+- `--mic UID` for a separate microphone stream
+- `--diarization streaming` (experimental; speaker attribution is emitted on
+  the wire and in exports, but the TUI does not render speaker labels)
+- `--no-save`
+- `--fps 15|30|60`
+- `--reduced-motion`
+
+Use `shiina --help` for the complete list.
+
+## Development checks
+
+```sh
+make check
+```
+
+This runs Rust formatting, clippy, Rust tests, and Swift tests using the
+external build cache.
+
+## License
+
+MIT
