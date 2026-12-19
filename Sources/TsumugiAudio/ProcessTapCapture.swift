@@ -1,4 +1,4 @@
-// Core Audio Process Tap capture (SPEC 5.1): CATapDescription +
+// Core Audio Process Tap capture: CATapDescription +
 // AudioHardwareCreateProcessTap + tap-only private aggregate +
 // AudioDeviceCreateIOProcIDWithBlock. Output is never muted
 // (muteBehavior = .unmuted) and no system output device is rerouted.
@@ -19,6 +19,7 @@ public final class ProcessTapCapture: AudioCapture, Sendable {
         var ioProcID: AudioDeviceIOProcID?
         var queue: DispatchQueue?
         var streamID = UUID.zero
+        var scratchAddress: UInt = 0
     }
 
     private let state = Mutex<Owned>(Owned())
@@ -84,6 +85,11 @@ public final class ProcessTapCapture: AudioCapture, Sendable {
         let tapFormat = tapStreamFormat(tapID)
         let sampleRate = tapFormat?.sampleRate ?? 48_000
         let channelCount = tapFormat?.channelCount ?? 2
+        let scratchFrames = 16_384
+        let scratchChannels = max(channelCount, 1)
+        let scratch = UnsafeMutableRawPointer.allocate(
+            byteCount: scratchFrames * scratchChannels * MemoryLayout<Float32>.size,
+            alignment: 64)
 
         var aggregateID = AudioObjectID(kAudioObjectUnknown)
         do {
@@ -119,7 +125,9 @@ public final class ProcessTapCapture: AudioCapture, Sendable {
                 Self.drain(
                     inputData: inputData, now: now, inputTime: inputTime, timeOriginNs: timeOriginNs,
                     streamID: streamID, source: source, sampleRate: sampleRate,
-                    channelCount: channelCount, writer: writer, sequenceCounter: sequenceCounter
+                    channelCount: channelCount, writer: writer, sequenceCounter: sequenceCounter,
+                    scratch: scratch, scratchFrames: scratchFrames,
+                    scratchChannels: scratchChannels
                 )
             }
             guard ioStatus == noErr, procID != nil else {
@@ -142,8 +150,10 @@ public final class ProcessTapCapture: AudioCapture, Sendable {
                 owned.ioProcID = procID
                 owned.queue = ioQueue
                 owned.streamID = streamID
+                owned.scratchAddress = UInt(bitPattern: scratch)
             }
         } catch {
+            scratch.deallocate()
             teardownQuietly(tapID: tapID, aggregateID: aggregateID, ioProcID: nil)
             throw error
         }
@@ -168,6 +178,9 @@ public final class ProcessTapCapture: AudioCapture, Sendable {
         AudioHardwareDestroyAggregateDevice(owned.aggregateID)
         if owned.tapID != AudioObjectID(kAudioObjectUnknown) {
             AudioHardwareDestroyProcessTap(owned.tapID)
+        }
+        if let scratch = UnsafeMutableRawPointer(bitPattern: owned.scratchAddress) {
+            scratch.deallocate()
         }
     }
 
@@ -229,12 +242,13 @@ public final class ProcessTapCapture: AudioCapture, Sendable {
 
     /// Realtime-safe IOProc body: no allocation, no locks beyond the ring's
     /// atomics, no logging. Host time comes from `now` when valid (tap cycles
-    /// always carry hostTimeValid on this platform; verified by spike-tap).
+    /// always carry hostTimeValid on this platform; verified by local validation).
     private static func drain(
         inputData: UnsafePointer<AudioBufferList>, now: UnsafePointer<AudioTimeStamp>,
         inputTime: UnsafePointer<AudioTimeStamp>, timeOriginNs: Int64,
         streamID: UUID, source: AudioSourceKind, sampleRate: Double, channelCount: Int,
-        writer: any AudioChunkWriter, sequenceCounter: SequenceCounter
+        writer: any AudioChunkWriter, sequenceCounter: SequenceCounter,
+        scratch: UnsafeMutableRawPointer?, scratchFrames: Int, scratchChannels: Int
     ) {
         let hostTimeNs: Int64
         if now.pointee.mFlags.contains(.hostTimeValid) {
@@ -245,20 +259,10 @@ public final class ProcessTapCapture: AudioCapture, Sendable {
         let buffers = UnsafeMutableAudioBufferListPointer(
             UnsafeMutablePointer(mutating: inputData))
         let sequence = sequenceCounter.next()
-        for buffer in buffers {
-            guard let data = buffer.mData, buffer.mDataByteSize > 0 else { continue }
-            let bytesPerFrame = UInt32(max(buffer.mNumberChannels, 1)) * UInt32(MemoryLayout<Float32>.stride)
-            guard bytesPerFrame > 0 else { continue }
-            let frames = Int(buffer.mDataByteSize / bytesPerFrame)
-            guard frames > 0 else { continue }
-            let samples = data.assumingMemoryBound(to: Float32.self)
-            samples.withMemoryRebound(to: Float32.self, capacity: frames * Int(buffer.mNumberChannels)) { pointer in
-                _ = writer.write(
-                    streamID: streamID, epoch: 0, sequence: sequence, hostTimeNs: hostTimeNs,
-                    sampleRate: sampleRate, channelCount: Int(buffer.mNumberChannels),
-                    frames: UnsafeBufferPointer(start: pointer, count: frames * Int(buffer.mNumberChannels)))
-            }
-        }
+        AudioInterleaver.write(
+            buffers: buffers, scratch: scratch, scratchFrames: scratchFrames,
+            scratchChannels: scratchChannels, streamID: streamID, sequence: sequence,
+            hostTimeNs: hostTimeNs, sampleRate: sampleRate, writer: writer)
     }
 }
 

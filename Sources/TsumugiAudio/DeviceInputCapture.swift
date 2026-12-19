@@ -1,4 +1,4 @@
-// Input-device capture (SPEC 5.2): binds to an explicit device UID via the
+// Input-device capture: binds to an explicit device UID via the
 // HAL (microphone, BlackHole, Loopback). The literal UID "default" resolves
 // to the system default input device. The device is not owned beyond this
 // session's IOProc; disappearing devices surface as gaps (Phase 3 lifecycle).
@@ -15,6 +15,7 @@ public final class DeviceInputCapture: AudioCapture, Sendable {
         var ioProcID: AudioDeviceIOProcID?
         var queue: DispatchQueue?
         var streamID = UUID.zero
+        var scratchAddress: UInt = 0
     }
 
     private let state = Mutex<Owned>(Owned())
@@ -62,8 +63,8 @@ public final class DeviceInputCapture: AudioCapture, Sendable {
         }
         // Core Audio does not surface the TCC prompt by itself. Request audio
         // input access before starting the IOProc; otherwise the OS may hand
-        // back silence with no prompt. The terminal app supplies the usage
-        // description (Rex/Ghostty both declare NSMicrophoneUsageDescription).
+        // back silence with no prompt. The hosting terminal app supplies the
+        // microphone usage description.
         let granted = await AVCaptureDevice.requestAccess(for: .audio)
         guard granted else {
             throw TsumugiError(
@@ -79,6 +80,11 @@ public final class DeviceInputCapture: AudioCapture, Sendable {
         let streamID = UUID()
         let ioQueue = DispatchQueue(label: "tsumugi.device.io.\(UUID().uuidString)")
         let sequenceCounter = SequenceCounter()
+        let scratchFrames = 16_384
+        let scratchChannels = max(format.channelCount, 1)
+        let scratch = UnsafeMutableRawPointer.allocate(
+            byteCount: scratchFrames * scratchChannels * MemoryLayout<Float32>.size,
+            alignment: 64)
         var procID: AudioDeviceIOProcID?
         let ioStatus = AudioDeviceCreateIOProcIDWithBlock(
             &procID, deviceID, ioQueue
@@ -86,9 +92,11 @@ public final class DeviceInputCapture: AudioCapture, Sendable {
             DeviceInputCapture.drain(
                 inputData: inputData, now: now, inputTime: inputTime, timeOriginNs: timeOriginNs,
                 streamID: streamID, source: source, format: format, writer: writer,
-                sequenceCounter: sequenceCounter)
+                sequenceCounter: sequenceCounter, scratch: scratch,
+                scratchFrames: scratchFrames, scratchChannels: scratchChannels)
         }
         guard ioStatus == noErr, procID != nil else {
+            scratch.deallocate()
             throw TsumugiError(
                 code: .captureFailed, message: "AudioDeviceCreateIOProcIDWithBlock failed",
                 source: source, underlying: "status \(ioStatus)")
@@ -98,6 +106,7 @@ public final class DeviceInputCapture: AudioCapture, Sendable {
             if let created = procID {
                 AudioDeviceDestroyIOProcID(deviceID, created)
             }
+            scratch.deallocate()
             throw TsumugiError(
                 code: .capturePermissionDenied,
                 message: "AudioDeviceStart failed for \(uid) (permission denied or device busy)",
@@ -108,6 +117,7 @@ public final class DeviceInputCapture: AudioCapture, Sendable {
             owned.ioProcID = procID
             owned.queue = ioQueue
             owned.streamID = streamID
+            owned.scratchAddress = UInt(bitPattern: scratch)
         }
         await reporter.reportSourceChanged(
             SourceChangedPayload(
@@ -126,13 +136,17 @@ public final class DeviceInputCapture: AudioCapture, Sendable {
             AudioDeviceStop(owned.deviceID, procID)
             AudioDeviceDestroyIOProcID(owned.deviceID, procID)
         }
+        if let scratch = UnsafeMutableRawPointer(bitPattern: owned.scratchAddress) {
+            scratch.deallocate()
+        }
     }
 
     private static func drain(
         inputData: UnsafePointer<AudioBufferList>, now: UnsafePointer<AudioTimeStamp>,
         inputTime: UnsafePointer<AudioTimeStamp>, timeOriginNs: Int64, streamID: UUID,
         source: AudioSourceKind, format: AudioFormat, writer: any AudioChunkWriter,
-        sequenceCounter: SequenceCounter
+        sequenceCounter: SequenceCounter, scratch: UnsafeMutableRawPointer?,
+        scratchFrames: Int, scratchChannels: Int
     ) {
         // inputTime is the time of the first sample in the input buffer; now is
         // when the callback happened. The former keeps chunk starts monotonic
@@ -146,19 +160,9 @@ public final class DeviceInputCapture: AudioCapture, Sendable {
         let buffers = UnsafeMutableAudioBufferListPointer(
             UnsafeMutablePointer(mutating: inputData))
         let sequence = sequenceCounter.next()
-        for buffer in buffers {
-            guard let data = buffer.mData, buffer.mDataByteSize > 0 else { continue }
-            let bytesPerFrame = UInt32(max(buffer.mNumberChannels, 1)) * UInt32(MemoryLayout<Float32>.stride)
-            guard bytesPerFrame > 0 else { continue }
-            let frames = Int(buffer.mDataByteSize / bytesPerFrame)
-            guard frames > 0 else { continue }
-            let samples = data.assumingMemoryBound(to: Float32.self)
-            samples.withMemoryRebound(to: Float32.self, capacity: frames * Int(buffer.mNumberChannels)) { pointer in
-                _ = writer.write(
-                    streamID: streamID, epoch: 0, sequence: sequence, hostTimeNs: hostTimeNs,
-                    sampleRate: format.sampleRate, channelCount: Int(buffer.mNumberChannels),
-                    frames: UnsafeBufferPointer(start: pointer, count: frames * Int(buffer.mNumberChannels)))
-            }
-        }
+        AudioInterleaver.write(
+            buffers: buffers, scratch: scratch, scratchFrames: scratchFrames,
+            scratchChannels: scratchChannels, streamID: streamID, sequence: sequence,
+            hostTimeNs: hostTimeNs, sampleRate: format.sampleRate, writer: writer)
     }
 }
