@@ -1,4 +1,4 @@
-// JSONL journal (SPEC 10): one event per line, UTF-8, buffered with a flush
+// JSONL journal: one event per line, UTF-8, buffered with a flush
 // budget <= 1 s, atomic-ish recovery of a truncated trailing line. Truncated
 // tails are ignored (recoverable); corruption in the middle is reported, not
 // silently skipped.
@@ -69,7 +69,18 @@ public final class JSONLJournal: TranscriptJournal, Sendable {
         }
         guard !lines.isEmpty else { return }
         let payload = lines.map { $0 + "\n" }.joined(separator: "")
-        handle.write(Data(payload.utf8))
+        do {
+            try handle.write(contentsOf: Data(payload.utf8))
+        } catch {
+            state.withLock { s in
+                s.buffer.insert(contentsOf: lines, at: 0)
+                s.pendingBytes += payload.utf8.count
+                s.failed = true
+            }
+            throw TsumugiError(
+                code: .storageFailed, message: "journal write failed",
+                underlying: String(describing: error))
+        }
     }
 
     public func close() async throws {

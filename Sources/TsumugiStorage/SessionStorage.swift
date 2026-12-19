@@ -1,4 +1,4 @@
-// Session storage layout + export projections (SPEC 10): session.json,
+// Session storage layout + export projections: session.json,
 // events.jsonl, transcript.md, transcript.srt. Exports are regenerated from
 // the journal; volatile text never appears in the default export.
 
@@ -93,7 +93,7 @@ public enum SessionStorage {
     public static func writeSRT(
         to directory: URL, segments: [TranscriptSegment]
     ) throws {
-        // Original times are never rewritten to hide overlap (SPEC 10);
+        // Original times are never rewritten to hide overlap;
         // players may render overlapping cues differently.
         let ordered = segments.filter(\.textFinal).sorted { $0.time.startNs < $1.time.startNs }
         var payload = ""
@@ -122,7 +122,9 @@ public enum SessionStorage {
     }
 
     public static func formatSeconds(_ value: Double) -> String {
-        String(format: "%02d:%02d:%06.3f", Int(value) / 60, Int(value) % 60, value.truncatingRemainder(dividingBy: 60))
+        let minutes = Int(value) / 60
+        let seconds = value.truncatingRemainder(dividingBy: 60)
+        return String(format: "%02d:%06.3f", minutes, seconds)
     }
 
     public static func srtTimecode(_ ns: Int64) -> String {

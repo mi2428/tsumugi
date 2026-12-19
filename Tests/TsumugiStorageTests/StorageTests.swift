@@ -93,6 +93,36 @@ final class StorageTests: XCTestCase {
         XCTAssertFalse(markdown.contains("暫定テキスト"))
     }
 
+    func testJournalWriteFailureThrows() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("tsumugi-journal-error-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journal = JSONLJournal(url: directory)
+        do {
+            try await journal.append(makeEvent(sequence: 1, text: "cannot write"))
+            XCTFail("appending to a directory must throw")
+        } catch {
+            // Expected: storage failures are Swift errors, not ObjC exceptions.
+        }
+    }
+
+    func testMarkdownWriteFailureThrows() throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("tsumugi-readonly-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        XCTAssertThrowsError(
+            try SessionStorage.writeMarkdown(to: directory, segments: [], gaps: [])
+        )
+    }
+
     func testSessionDirectoryIsUniqueAndPermissioned() throws {
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("tsumugi-sessions-\(UUID().uuidString)", isDirectory: true)
