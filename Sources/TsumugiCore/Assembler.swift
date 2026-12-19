@@ -99,11 +99,24 @@ public final class TranscriptAssembler {
             // the finals-never-rewritten contract; drop it.
             return []
         }
-        var ops: [AssemblerOp] = overlappingVolatiles(of: result).map {
-            volatiles[$0.id] = nil
-            return .remove(segmentID: $0.id, revision: $0.revision, source: $0.source)
+        let overlappingVolatiles = overlappingVolatiles(of: result)
+        var ops: [AssemblerOp] = []
+        // A finalized range over a growing partial keeps the partial's stable
+        // id (revision bump, final time span replaces the partial's) so the
+        // UI sees one evolving segment instead of a remove + fresh final.
+        var reused: (id: UUID, revision: Int64)?
+        if overlappingVolatiles.count == 1, let prior = overlappingVolatiles.first {
+            volatiles[prior.id] = nil
+            reused = (prior.id, prior.revision + 1)
+        } else {
+            ops = overlappingVolatiles.map {
+                volatiles[$0.id] = nil
+                return .remove(segmentID: $0.id, revision: $0.revision, source: $0.source)
+            }
         }
         let segment = TranscriptSegment(
+            id: reused?.id ?? UUID(),
+            revision: reused?.revision ?? 0,
             sessionID: sessionID,
             source: result.source,
             streamID: result.streamID,
@@ -133,9 +146,10 @@ public final class TranscriptAssembler {
         }
         if overlapsFinal { return [] }
 
-        if overlapping.count == 1, let prior = overlapping.first,
-            prior.time.startNs == result.range.startNs
-        {
+        // A growing utterance keeps ONE stable segment id: reuse the prior
+        // partial's id with a revision bump even when the range start moved -
+        // the progressive recognizer ranges are the same growing utterance.
+        if overlapping.count == 1, let prior = overlapping.first {
             var updated = prior
             updated.revision += 1
             updated.time = result.range
@@ -143,6 +157,27 @@ public final class TranscriptAssembler {
             updated.words = result.tokens
             volatiles[updated.id] = updated
             return [.upsert(updated)]
+        }
+
+        // Multiple overlapping partials are the same utterance re-segmented:
+        // merge into the newest (keep its id), remove the others.
+        if overlapping.count > 1, let newest = overlapping.max(by: {
+            $0.time.startNs == $1.time.startNs
+                ? $0.time.endNs < $1.time.endNs
+                : $0.time.startNs < $1.time.startNs
+        }) {
+            var ops: [AssemblerOp] = overlapping.filter { $0.id != newest.id }.map {
+                volatiles[$0.id] = nil
+                return .remove(segmentID: $0.id, revision: $0.revision, source: $0.source)
+            }
+            var updated = newest
+            updated.revision += 1
+            updated.time = result.range
+            updated.text = result.text
+            updated.words = result.tokens
+            volatiles[updated.id] = updated
+            ops.append(.upsert(updated))
+            return ops
         }
 
         var ops: [AssemblerOp] = overlapping.map {

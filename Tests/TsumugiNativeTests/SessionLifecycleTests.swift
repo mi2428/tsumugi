@@ -20,9 +20,11 @@ final class SessionLifecycleTests: XCTestCase {
             diarization: diarization, journal: MemoryJournal(), clock: FakeClock())
     }
 
-    func makeSegment(_ text: String, startNs: Int64, endNs: Int64, isFinal: Bool) -> ASRResult {
+    func makeSegment(
+        _ text: String, startNs: Int64, endNs: Int64, isFinal: Bool, streamID: UUID = UUID()
+    ) -> ASRResult {
         ASRResult(
-            source: .remote, streamID: UUID(), epoch: 0,
+            source: .remote, streamID: streamID, epoch: 0,
             range: TimeSpan(startNs: startNs, endNs: endNs), text: text, isFinal: isFinal)
     }
 
@@ -30,10 +32,13 @@ final class SessionLifecycleTests: XCTestCase {
         let burst = FakeAudioCapture.Burst(
             source: .remote, sampleRate: 48_000, channelCount: 2,
             samples: [Float](repeating: 0.1, count: 96_000))
+        let stream = UUID()
         let results = [
-            makeSegment("部分的", startNs: 0, endNs: 1_000_000_000, isFinal: false),
-            makeSegment("部分的", startNs: 0, endNs: 1_200_000_000, isFinal: false),
-            makeSegment("部分的なテキスト", startNs: 0, endNs: 1_200_000_000, isFinal: true),
+            makeSegment("部分的", startNs: 0, endNs: 1_000_000_000, isFinal: false, streamID: stream),
+            makeSegment("部分的", startNs: 0, endNs: 1_200_000_000, isFinal: false, streamID: stream),
+            makeSegment(
+                "部分的なテキスト", startNs: 0, endNs: 1_200_000_000, isFinal: true,
+                streamID: stream),
         ]
         let components = makeComponents(bursts: [burst], results: results)
         let configuration = SessionConfiguration(
@@ -72,6 +77,16 @@ final class SessionLifecycleTests: XCTestCase {
                 if case .segmentUpsert(let segment) = event.payload { return segment.textFinal }
                 return false
             })
+        let upserts: [TranscriptSegment] = collected.compactMap { event -> TranscriptSegment? in
+            guard case .segmentUpsert(let segment) = event.payload else { return nil }
+            return segment
+        }
+        XCTAssertEqual(upserts.count, 3, "two partial revisions and one final")
+        if upserts.count == 3 {
+            XCTAssertEqual(upserts[1].id, upserts[0].id, "partial revisions keep one id")
+            XCTAssertEqual(upserts[2].id, upserts[0].id, "the final keeps the partial's id")
+            XCTAssertGreaterThan(upserts[2].revision, upserts[1].revision)
+        }
         XCTAssertTrue(collected.contains { $0.type == .sessionEnded })
         let sequences = collected.map(\.sequence)
         XCTAssertEqual(sequences, sequences.sorted())
