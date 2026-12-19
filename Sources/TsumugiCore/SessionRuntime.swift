@@ -4,6 +4,7 @@
 // counters live in a Mutex; stop signaling is atomic; no shared mutable
 // pipeline state.
 
+import Accelerate
 import Foundation
 import Synchronization
 
@@ -132,7 +133,9 @@ final class StreamWorker: @unchecked Sendable {
         }
 
         await reportOverflowGaps(header: header, sessionTimeNs: sessionTimeNs)
-        await emitLevelIfNeeded(samples: samples, sessionTimeNs: sessionTimeNs, streamID: pipeline.streamID)
+        await emitTelemetry(
+            samples: samples, sessionTimeNs: sessionTimeNs,
+            sampleRate: header.sampleRate, channelCount: Int(header.channelCount))
 
         let chunk = AudioChunk(
             source: pipeline.source, streamID: pipeline.streamID, epoch: Int(header.epoch),
@@ -213,11 +216,12 @@ final class StreamWorker: @unchecked Sendable {
             range: range, reason: "ring buffer overflow", droppedFrames: delta)
     }
 
-    private func emitLevelIfNeeded(
-        samples: UnsafeBufferPointer<Float>, sessionTimeNs: Int64, streamID: UUID
+    private func emitTelemetry(
+        samples: UnsafeBufferPointer<Float>, sessionTimeNs: Int64,
+        sampleRate: Double, channelCount: Int
     ) async {
-        // Per-chunk volatile level (natural chunk cadence ≈ 20-50 Hz):
-        // RMS + peak in one pass, plus the throttled metrics event.
+        // Per-chunk volatile level and spectrum (natural chunk cadence ≈
+        // 20-50 Hz), plus the throttled metrics event.
         var sumSquares: Double = 0
         var peakLinear: Float = 0
         for sample in samples {
@@ -232,6 +236,11 @@ final class StreamWorker: @unchecked Sendable {
             AudioLevelReading(
                 source: pipeline.source, streamID: pipeline.streamID, rmsDbfs: rmsDb,
                 peakDbfs: peakDb, atNs: sessionTimeNs))
+        let spectrumBins = SpeechSpectrum.bins(
+            samples: samples, sampleRate: sampleRate, channelCount: channelCount)
+        await session.reportSpectrum(
+            source: pipeline.source, streamID: pipeline.streamID, bins: spectrumBins,
+            atNs: sessionTimeNs)
         let last = state.withLock { $0.lastLevelEmitNs }
         guard sessionTimeNs - last >= 500_000_000 else { return }
         state.withLock { $0.lastLevelEmitNs = sessionTimeNs }
@@ -241,6 +250,123 @@ final class StreamWorker: @unchecked Sendable {
                 queueDepth: nil, queueHighWater: nil, inputLevelDb: db, asrLagNs: nil,
                 diarizationBacklogNs: nil,
                 droppedFramesTotal: Int64(pipeline.ring.totalDroppedFrames)))
+    }
+}
+
+/// Real-speech magnitude spectrum for telemetry: Hann-windowed vDSP FFT over
+/// one decoded chunk, folded to `bandCount` equal-width linear bands spanning
+/// 0 Hz..Nyquist of the capture sample rate, normalized so a full-scale tone
+/// peaks at ~1.0 and digital silence stays at 0. Latest-value telemetry only;
+/// never journaled.
+enum SpeechSpectrum {
+    static let bandCount = 64
+
+    /// vDSP FFT setups are expensive to create (tens to hundreds of
+    /// microseconds); capture chunks repeat a handful of FFT lengths, so keep
+    /// one setup per length. Bounded by the distinct chunk sizes a capture
+    /// produces.
+    private static let setups = Mutex<[Int: OpaquePointer]>([:])
+
+    private static func setup(log2n: vDSP_Length) -> OpaquePointer? {
+        let key = Int(log2n)
+        return setups.withLock { cache in
+            if let existing = cache[key] { return existing }
+            guard let created = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
+                return nil
+            }
+            cache[key] = created
+            return created
+        }
+    }
+
+    /// The fold is rate-independent (bands are fractions of Nyquist);
+    /// `sampleRate` is the capture rate the bands span (375 Hz/bin at 48 kHz).
+    /// Capture chunks are interleaved, so multichannel sources are mixed to
+    /// mono first: treating `L,R,L,R` as one stream at the frame rate would
+    /// halve every measured frequency.
+    static func bins(
+        samples: UnsafeBufferPointer<Float>, sampleRate: Double, channelCount: Int
+    ) -> [Double] {
+        let zero = [Double](repeating: 0, count: bandCount)
+        let channels = max(1, channelCount)
+        guard sampleRate > 0, let base = samples.baseAddress else { return zero }
+        let frames = samples.count / channels
+        guard frames >= 2 else { return zero }
+        if channels == 1 {
+            return bins(
+                mono: UnsafeBufferPointer(start: base, count: frames),
+                sampleRate: sampleRate)
+        }
+        // Averaging keeps a correlated stereo tone at its full amplitude.
+        var mono = [Float](repeating: 0, count: frames)
+        for frame in 0..<frames {
+            let offset = frame * channels
+            var sum: Float = 0
+            for channel in 0..<channels {
+                sum += base[offset + channel]
+            }
+            mono[frame] = sum / Float(channels)
+        }
+        return mono.withUnsafeBufferPointer { buffer in
+            bins(mono: buffer, sampleRate: sampleRate)
+        }
+    }
+
+    private static func bins(
+        mono: UnsafeBufferPointer<Float>, sampleRate: Double
+    ) -> [Double] {
+        let zero = [Double](repeating: 0, count: bandCount)
+        let n = mono.count
+        guard n >= 2, let base = mono.baseAddress else { return zero }
+        let log2n = vDSP_Length(Int(ceil(log2(Double(n)))))
+        let fftLength = 1 << Int(log2n)
+        let half = fftLength / 2
+        guard let fftSetup = setup(log2n: log2n) else { return zero }
+
+        var window = [Float](repeating: 0, count: n)
+        vDSP_hann_window(&window, vDSP_Length(n), Int32(vDSP_HANN_DENORM))
+        var windowSum: Float = 0
+        vDSP_sve(window, 1, &windowSum, vDSP_Length(n))
+        guard windowSum > 0 else { return zero }
+        // vDSP's forward transform carries a 2x gain relative to the signed
+        // DFT; dividing by half the window sum maps a full-scale tone near a
+        // bin center to ~1.0.
+        let scale = 2 / windowSum
+
+        // Complex FFT of the real chunk: imags stay zero, so no real-FFT
+        // packing quirks; the one-sided magnitudes are bins 0..fftLength/2.
+        var reals = [Float](repeating: 0, count: fftLength)
+        memcpy(&reals, base, n * MemoryLayout<Float>.size)
+        var windowed = [Float](repeating: 0, count: fftLength)
+        vDSP_vmul(reals, 1, window, 1, &windowed, 1, vDSP_Length(n))
+
+        var imags = [Float](repeating: 0, count: fftLength)
+        var magnitudes = [Float](repeating: 0, count: half + 1)
+        windowed.withUnsafeMutableBufferPointer { realPtr in
+            imags.withUnsafeMutableBufferPointer { imagPtr in
+                var split = DSPSplitComplex(
+                    realp: realPtr.baseAddress!, imagp: imagPtr.baseAddress!)
+                vDSP_fft_zip(fftSetup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
+                magnitudes.withUnsafeMutableBufferPointer { magPtr in
+                    vDSP_zvabs(&split, 1, magPtr.baseAddress!, 1, vDSP_Length(half + 1))
+                }
+            }
+        }
+
+        // Fold magnitudes into bandCount equal-width bands over 0..Nyquist.
+        var bands = [Double](repeating: 0, count: bandCount)
+        for band in 0..<bandCount {
+            var lo = band * half / bandCount
+            var hi = (band + 1) * half / bandCount
+            if band == bandCount - 1 { hi = half + 1 }  // top band includes Nyquist
+            if hi <= lo { hi = lo + 1 }  // narrower FFT than bands: keep one bin
+            lo = min(lo, half)
+            hi = min(hi, half + 1)
+            var peak: Float = 0
+            for k in lo..<hi where magnitudes[k] > peak { peak = magnitudes[k] }
+            bands[band] = min(Double(peak) * Double(scale), 1.0)
+        }
+        return bands
     }
 }
 

@@ -11,6 +11,26 @@ public struct SessionSubscription: Sendable {
     public let events: AsyncStream<SessionEvent>
 }
 
+/// Volatile magnitude spectrum for one capture stream, produced by the
+/// capture worker per chunk next to `AudioLevelReading`. `bins` are the
+/// normalized 0..1 magnitudes of equal-width linear bands spanning
+/// 0 Hz..Nyquist of the capture sample rate. Latest-value telemetry only;
+/// never journaled, never part of the snapshot.
+public struct SpectrumReading: Sendable, Equatable {
+    public var source: AudioSourceKind
+    public var streamID: UUID
+    public var bins: [Double]
+    /// Session-relative time of the measured chunk (last frame's timestamp).
+    public var atNs: Int64
+
+    public init(source: AudioSourceKind, streamID: UUID, bins: [Double], atNs: Int64) {
+        self.source = source
+        self.streamID = streamID
+        self.bins = bins
+        self.atNs = atNs
+    }
+}
+
 public actor Session {
     public let sessionID: UUID
 
@@ -38,6 +58,7 @@ public actor Session {
     var actualSources: [AudioSourceInfo] = []
     private var ended = false
     private var latestAudioLevels: [UUID: AudioLevelReading] = [:]
+    private var latestSpectrum: [UUID: SpectrumReading] = [:]
     var committedIntervals: [SpeakerInterval] = []
     var committedWatermarkNs: Int64 = 0
 
@@ -271,6 +292,22 @@ public actor Session {
     /// journaled and not part of the snapshot.
     public func currentAudioLevels() -> [AudioLevelReading] {
         Array(latestAudioLevels.values).sorted { $0.atNs < $1.atNs }
+    }
+
+    /// Volatile latest-value magnitude spectrum for the stream (per-chunk
+    /// cadence, ~20-50 Hz). Never journaled; read by RPC clients through the
+    /// session.
+    func reportSpectrum(
+        source: AudioSourceKind, streamID: UUID, bins: [Double], atNs: Int64
+    ) async {
+        latestSpectrum[streamID] = SpectrumReading(
+            source: source, streamID: streamID, bins: bins, atNs: atNs)
+    }
+
+    /// Latest volatile spectrum per active stream. Telemetry only; not
+    /// journaled and not part of the snapshot.
+    public func currentSpectrum() -> [SpectrumReading] {
+        Array(latestSpectrum.values).sorted { $0.atNs < $1.atNs }
     }
 
     func diarizationFailed(source: AudioSourceKind, reason: String) async {

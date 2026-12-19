@@ -20,7 +20,7 @@ let package = Package(
         )
     ],
     targets: [
-        // Contracts + orchestration. Foundation + AVFoundation only; no adapter imports.
+        // Contracts + orchestration. Foundation + Accelerate + AVFoundation; no adapter imports.
         .target(name: "TsumugiCore"),
         // Core Audio capture (process tap, input devices, file input, conversion).
         .target(name: "TsumugiAudio", dependencies: ["TsumugiCore"]),
@@ -53,7 +53,8 @@ let package = Package(
         .testTarget(name: "TsumugiCoreTests", dependencies: ["TsumugiCore"]),
         .testTarget(name: "TsumugiAudioTests", dependencies: ["TsumugiAudio", "TsumugiCore"]),
         .testTarget(name: "TsumugiStorageTests", dependencies: ["TsumugiStorage", "TsumugiCore"]),
-        .testTarget(name: "TsumugiNativeTests", dependencies: ["TsumugiNative", "TsumugiCore"]),
+        .testTarget(
+            name: "TsumugiNativeTests", dependencies: ["TsumugiNative", "TsumugiCore", "TsumugiAudio"]),
         .testTarget(name: "TsumugiDevHarnessTests", dependencies: ["TsumugiDevHarness", "TsumugiNative"]),
         .testTarget(name: "TsumugiRPCTests", dependencies: ["TsumugiRPC", "TsumugiWorker", "TsumugiCore"]),
         .testTarget(name: "TsumugiIntegrationTests", dependencies: ["TsumugiNative", "TsumugiCore"]),
