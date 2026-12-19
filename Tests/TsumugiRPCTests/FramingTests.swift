@@ -1,5 +1,5 @@
-// Framing + dispatcher-level error contract tests (SPEC_TUI 4.1, 4.5,
-// protocol/v1/fixtures/errors.jsonl shapes).
+// Framing + dispatcher-level error contract tests. Covers the frame and
+// error shapes in protocol/v1/fixtures/errors.jsonl.
 
 import Foundation
 import TsumugiRPC

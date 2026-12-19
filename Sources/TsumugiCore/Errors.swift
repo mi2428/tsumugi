@@ -1,5 +1,4 @@
-// Typed errors with stable machine-readable codes (SPEC 4.1: "安定した code
-// と typed payload").
+// Typed errors with stable machine-readable codes and typed payloads.
 
 public struct TsumugiError: Error, Codable, Sendable, Equatable {
     public enum Code: String, Codable, Sendable, CaseIterable {
@@ -24,7 +23,7 @@ public struct TsumugiError: Error, Codable, Sendable, Equatable {
 
     public let code: Code
     public let message: String
-    /// Fatal errors end the session (state .failed). Non-fatal errors are
+    /// Fatal errors end the session (state.failed). Non-fatal errors are
     /// reported and the session degrades.
     public let fatal: Bool
     public let source: AudioSourceKind?

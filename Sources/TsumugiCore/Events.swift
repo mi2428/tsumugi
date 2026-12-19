@@ -1,4 +1,4 @@
-// Session event envelope + payloads (SPEC section 9). schemaVersion 1.
+// Session event envelope + payloads. schemaVersion 1.
 
 import Foundation
 
@@ -236,7 +236,7 @@ extension SessionEventType {
 
 extension SessionEvent {
     /// Durable events must never be dropped from a live subscriber's queue;
-    /// volatile events may be coalesced/dropped under pressure (SPEC 9).
+    /// volatile events may be coalesced/dropped under pressure.
     public var isVolatile: Bool {
         switch payload {
         case .segmentUpsert(let segment): return !segment.textFinal

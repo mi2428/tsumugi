@@ -1,6 +1,6 @@
-// Point-in-time session state for consumers (SPEC 4.1: level, mic state,
-// active sources, diarization state, times, storage, gaps, lag are all
-// observable here or via events).
+// Point-in-time session state for consumers: level, mic state, active
+// sources, diarization state, times, storage, gaps, and lag are observable
+// here or via events.
 
 import Foundation
 

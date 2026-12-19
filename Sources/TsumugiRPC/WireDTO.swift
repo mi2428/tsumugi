@@ -1,4 +1,4 @@
-// Wire projection DTOs (SPEC_TUI 4, protocol/v1/schemas/wire.schema.json).
+// Wire projection DTOs.
 // Core Codable synthesis emits case-keyed payloads; the wire contract needs
 // flat payloads with dotted event type strings, camelCase fields, Int64
 // nanosecond times, and null-able dBFS. These types are the single mapping

@@ -1,5 +1,5 @@
 // Public data models for tsumugi sessions. These are the library's wire
-// contracts (SPEC.md section 4). Codable representations are schemaVersion 1
+// contracts. Codable representations are schemaVersion 1
 // and must stay stable across revisions.
 
 import Foundation
@@ -141,7 +141,7 @@ public struct TranscriptSegment: Identifiable, Codable, Sendable, Equatable {
     public var source: AudioSourceKind
     public var streamID: UUID
     /// Increments when the audio path for this stream reconnects (gap, device
-    /// change). Recorded per SPEC 4 so consumers can detect discontinuities.
+    /// change). Recorded so consumers can detect discontinuities.
     public var streamEpoch: Int
     public var time: TimeSpan
     public var locale: String
@@ -206,7 +206,7 @@ public struct StoragePolicy: Codable, Sendable, Equatable {
         self.persistPartials = persistPartials
     }
 
-    /// Explicit no-storage policy (SPEC 12: memory operation only).
+    /// Explicit no-storage policy.
     public static let memoryOnly = StoragePolicy(mode: .memoryOnly)
 }
 

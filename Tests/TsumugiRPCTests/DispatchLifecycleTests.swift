@@ -2,7 +2,7 @@
 // Operations with a scripted fake session (no real audio). Asserts the
 // response-before-notifications barrier, generation/deliverySequence
 // management, partial coalescing barriers, bounded reliable queue overflow,
-// and snapshot resync ordering (SPEC_TUI 4.2-4.4).
+// and snapshot resync ordering.
 
 import Foundation
 import TsumugiCore

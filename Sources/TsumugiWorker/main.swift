@@ -1,4 +1,4 @@
-// tsumugi-worker: stdio JSON-RPC child process (SPEC_TUI 4, 8). stdin
+// tsumugi-worker: stdio JSON-RPC child process. stdin
 // carries client requests; stdout carries ONLY wire frames (single writer
 // task); diagnostics go to stderr. SIGINT/SIGTERM, stdin EOF, and
 // worker.shutdown all converge on the same graceful path: stop the active

@@ -1,5 +1,4 @@
-// Apple SpeechAnalyzer adapter. Implementation lands after the Phase 0 API
-// research report (DAG node speechanalyzer-api) pins the exact SDK
-// signatures; no guessed APIs are written here.
+// Apple SpeechAnalyzer adapter. Implementation is pinned to the installed SDK
+// interface; no guessed APIs are written here.
 
 import TsumugiCore

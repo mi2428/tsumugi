@@ -1,10 +1,10 @@
-// Query + asset operation methods (SPEC_TUI 4.2): sources.list,
+// Query + asset operation methods: sources.list,
 // preflight.check, assets.status, assets.install, operations.cancel. Install
 // runs as a cancellable task and reports operation.event notifications; the
-// first events are gated until the assets.install response is written
-// (SPEC_TUI 4.3: response-before-notifications). Permission probing without
+// first events are gated until the assets.install response is written.
+// Permission probing without
 // an actual capture attempt is impossible, so preflight reports honest
-// "unknown" permission states (plan ADR-0009).
+// "unknown" permission states.
 
 import Foundation
 import TsumugiCore

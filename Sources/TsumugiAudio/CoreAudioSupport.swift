@@ -1,6 +1,5 @@
 // Core Audio property helpers, process enumeration, device lookup, and
-// mach-time conversion. Signatures follow the installed SDK headers
-// (processtap-api.md; compile- and runtime-verified by spike-tap).
+// mach-time conversion. Signatures follow the installed SDK headers.
 
 import CoreAudio
 import Foundation

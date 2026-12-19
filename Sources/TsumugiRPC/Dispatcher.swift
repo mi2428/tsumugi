@@ -1,5 +1,5 @@
-// Request dispatch + the single serialization point for all stdout traffic
-// (SPEC_TUI 4.4). The Outbound actor separates a bounded reliable FIFO
+// Request dispatch + the single serialization point for all stdout traffic.
+// The Outbound actor separates a bounded reliable FIFO
 // (256 frames / 8 MiB; durable frames are never silently dropped) from
 // volatile latest-value slots (telemetry). The dedicated writer task drains
 // both; queue overflow or a stdout stall is a controlled disconnect.
@@ -27,7 +27,7 @@ public actor Outbound {
     public var pendingReliableCount: Int { queue.count }
 
     /// Enqueue a never-drop frame. Returns false on overflow; the caller
-    /// must treat the connection as failed (SPEC_TUI 4.4: no silent loss).
+    /// must treat the connection as failed.
     @discardableResult
     public func enqueueReliable(_ line: String) -> Bool {
         guard !closed else { return true }
@@ -110,7 +110,7 @@ public func runWriter(out: Outbound, sink: LineSink) async -> Bool {
     }
 }
 
-// MARK: - RPC errors (SPEC_TUI 4.5)
+// MARK: - RPC errors
 
 public struct RPCErrorData: Sendable, Equatable {
     public var code: String
@@ -198,8 +198,8 @@ public struct RPCError: Sendable, Equatable, Error {
     }
 }
 
-/// TsumugiError -> wire error mapping (SPEC_TUI 4.5; recorded in the plan's
-/// ADR notes). Unknown codes surface as internal errors, never hidden.
+/// TsumugiError -> wire error mapping for the stdio JSON-RPC profile.
+/// Unknown codes surface as internal errors, never hidden.
 public func rpcError(from error: TsumugiError) -> RPCError {
     func wire(_ code: Int, _ dataCode: String, _ recoverable: Bool, _ userAction: String?) -> RPCError {
         RPCError(

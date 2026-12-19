@@ -1,4 +1,4 @@
-// Speaker attribution by time overlap (SPEC 8.2). Coverage is a time ratio,
+// Speaker attribution by time overlap. Coverage is a time ratio,
 // never a model probability, so `confidence` stays nil here.
 
 import Foundation

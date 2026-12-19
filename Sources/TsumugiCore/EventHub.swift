@@ -1,4 +1,4 @@
-// Bounded broadcast event delivery with snapshot-resync (SPEC 4.1, 9).
+// Bounded broadcast event delivery with snapshot-resync.
 // Each subscriber owns a bounded queue; the consumer's next() hand-off keeps
 // memory bounded. Volatile events (partials, metrics) may be dropped under
 // pressure; a durable event that cannot fit marks the subscriber stale and

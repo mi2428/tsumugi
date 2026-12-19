@@ -1,4 +1,4 @@
-// File input (SPEC 5.3): realtime-paced or as-fast-as-possible reading of
+// File input: realtime-paced or as-fast-as-possible reading of
 // WAV/CAF via AVAudioFile. Development and reproduction path; never a
 // recording feature. Timestamps derive from sample positions so pacing
 // jitter never shifts the timeline.

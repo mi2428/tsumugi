@@ -1,4 +1,4 @@
-// Adapter contracts (SPEC 4.1). Concrete SDK types stay inside adapter
+// Adapter contracts. Concrete SDK types stay inside adapter
 // modules; Core sees only these abstractions. Every protocol is injectable
 // with fakes.
 

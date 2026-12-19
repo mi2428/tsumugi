@@ -1,4 +1,4 @@
-// Native composition root (SPEC 3, 4.1): builds SessionComponents from the
+// Native composition root: builds SessionComponents from the
 // platform's concrete adapters so external consumers never wire SDK types.
 
 import Foundation

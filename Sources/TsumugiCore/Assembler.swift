@@ -1,4 +1,4 @@
-// Partial/final transcript assembler (SPEC 7.2). Reference type owned by the
+// Partial/final transcript assembler. Reference type owned by the
 // session actor: apply() updates the internal transcript state AND returns
 // the ops to broadcast. Finals are immutable once written; only speaker
 // attribution may revise them later (revision bump, text untouched).
@@ -23,8 +23,8 @@ public final class TranscriptAssembler {
     public let maxVolatilesPerStream: Int
     /// Retention cap for finals kept in memory; the journal keeps history.
     public let retentionLimit: Int
-    /// With diarization off, remote/self default labels are final on arrival
-    /// (SPEC 8.2); with it on, attribution waits for the watermark.
+    /// With diarization off, remote/self default labels are final on arrival.
+    /// With it on, attribution waits for the watermark.
     public let speakersFinalByDefault: Bool
     public private(set) var finals: [TranscriptSegment] = []
     public private(set) var volatiles: [UUID: TranscriptSegment] = [:]

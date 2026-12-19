@@ -1,4 +1,4 @@
-// Public fake adapters (SPEC 4.1: "偽実装を注入できること"). Consumers and
+// Public fake adapters. Consumers and
 // tests use them to exercise the public API without hardware, permissions,
 // or models.
 

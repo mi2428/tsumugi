@@ -1,4 +1,4 @@
-// Session clock + host-time mapping (SPEC section 6).
+// Session clock + host-time mapping.
 
 import Foundation
 import Synchronization
@@ -47,7 +47,7 @@ public struct SessionTimeMapper: Sendable {
 
 /// Frame math for integer-nanosecond sample positions. Keeps rounding
 /// deterministic: sample n maps to round(n * 1e9 / rate) so successive
-/// chunks never accumulate per-chunk drift (SPEC 6).
+/// chunks never accumulate per-chunk drift.
 public enum SampleTimeline {
     public static func ns(forSample sample: Int64, sampleRate: Double) -> Int64 {
         Int64((Double(sample) * 1_000_000_000.0 / sampleRate).rounded())

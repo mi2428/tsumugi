@@ -238,7 +238,7 @@ fn main() -> std::process::ExitCode {
     let mut session_running = false;
     let mut diar_on = false;
     // Worker's retained-segment view, so session.snapshot can honestly return
-    // the live tail instead of a lying empty list (SPEC 4.4).
+    // the live tail instead of a lying empty list.
     let mut retained = RetainedSegments::default();
     let mut cursor = ScriptCursor {
         last_step: 0,
@@ -516,7 +516,7 @@ struct ScriptCursor {
 }
 
 /// Worker's retained-segment view so session.snapshot honestly returns the
-/// live tail (SPEC 4.4) instead of a lying empty list. Bounded like a Core
+/// live tail instead of a lying empty list. Bounded like a Core
 /// retention cap: the most recent 64 segments survive.
 #[derive(Default)]
 struct RetainedSegments {

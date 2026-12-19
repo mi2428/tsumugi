@@ -191,7 +191,7 @@ final class StreamWorker: @unchecked Sendable {
         }
     }
 
-    /// Fail-open (SPEC 8.1): diarization trouble never stops STT. Disable the
+    /// Fail-open: diarization trouble never stops STT. Disable the
     /// fan-out, warn once; the session decides whether it is fatal.
     private func disableDiarization(reason: String) async {
         let shouldReport = state.withLock { s -> Bool in

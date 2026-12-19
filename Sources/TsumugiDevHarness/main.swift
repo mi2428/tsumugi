@@ -1,4 +1,4 @@
-// tsumugi-dev: non-interactive verification harness (SPEC 11). A thin
+// tsumugi-dev: non-interactive verification harness. A thin
 // consumer of the public API. Product CLI behavior (help quality, UX,
 // compatibility) is out of scope; arguments exist only to drive verification.
 // Events go to stdout as JSONL; diagnostics go to stderr.

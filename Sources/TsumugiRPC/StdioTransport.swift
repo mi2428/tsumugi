@@ -1,4 +1,4 @@
-// stdio transport (SPEC_TUI 4.1, 8): stdin is a poll-based line reader (EOF
+// stdio transport: stdin is a poll-based line reader (EOF
 // detection, no blocking of the cooperative pool), stdout is a dedicated
 // writer sink with a stall deadline. Only wire frames may reach stdout; all
 // diagnostics go to stderr. Non-resyncable framing errors disconnect.
@@ -7,7 +7,7 @@ import Foundation
 
 /// One serialized stdout write per call. Returns false on write failure,
 /// broken pipe, or a stall beyond the sink's limit; the writer then performs
-/// a controlled disconnect (SPEC_TUI 4.4).
+/// a controlled disconnect.
 public protocol LineSink: Sendable {
     @discardableResult
     func write(_ line: String) -> Bool

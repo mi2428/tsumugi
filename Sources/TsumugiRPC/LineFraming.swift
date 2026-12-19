@@ -1,4 +1,4 @@
-// Line framing for the stdio JSON-RPC profile (SPEC_TUI 4.1): one JSON
+// Line framing for the stdio JSON-RPC profile: one JSON
 // object per line, LF-terminated, CRLF tolerated, max 4 MiB per frame
 // excluding LF, bounded read buffer. Oversized lines and invalid UTF-8 are
 // non-resyncable framing errors: the buffer is reset and the transport must

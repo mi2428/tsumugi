@@ -1,4 +1,4 @@
-// Sample conversion for pipeline fan-out (SPEC 6): mono fold-down in
+// Sample conversion for pipeline fan-out: mono fold-down in
 // integer arithmetic, rate conversion via AVAudioConverter, passthrough when
 // formats match. Channel up-mix is not supported (recorded constraint).
 

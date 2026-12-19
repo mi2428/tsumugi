@@ -1,7 +1,7 @@
 // Minimal JSON value tree for wire frames whose shape is heterogeneous
 // (JSON-RPC envelopes, flat event payloads). Serialization is compact,
 // deterministic (object keys sorted), and always emits valid JSON (no NaN /
-// Infinity on the wire, SPEC_TUI 4.1).
+// Infinity on the wire.
 
 import Foundation
 
