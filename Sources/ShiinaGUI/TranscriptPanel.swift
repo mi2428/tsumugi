@@ -7,9 +7,16 @@ import TsumugiCore
 struct TranscriptPanel: View {
     @Bindable var model: ShiinaAppModel
     let palette: Palette
+    @AppStorage("shiina.transcript.compact") private var compact = false
     @State private var follow = true
     @State private var isScrollable = false
     @State private var userInteracting = false
+
+    private var rowSpacing: CGFloat { compact ? 2 : 6 }
+
+    private var diarizationActive: Bool {
+        model.options.diarization == .streaming && model.diarizationActive
+    }
 
     var body: some View {
         Panel(
@@ -117,12 +124,12 @@ struct TranscriptPanel: View {
     @ViewBuilder
     private func transcriptContent(width: CGFloat) -> some View {
         if model.rows.count <= 50 {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: rowSpacing) {
                 transcriptRows(width: width)
                 Spacer(minLength: 0)
             }
         } else {
-            LazyVStack(alignment: .leading, spacing: 6) {
+            LazyVStack(alignment: .leading, spacing: rowSpacing) {
                 transcriptRows(width: width)
             }
         }
@@ -135,7 +142,8 @@ struct TranscriptPanel: View {
                 row: row,
                 palette: palette,
                 selected: isSelected(row),
-                reducedMotion: model.options.reducedMotion,
+                compact: compact,
+                showSpeaker: diarizationActive,
                 maxWidth: width
             ) {
                 select(row)
@@ -173,9 +181,17 @@ struct TranscriptPanel: View {
                 }
             }
             Spacer(minLength: 4)
-            Text("\(model.segmentsTotal) SEG")
-                .font(Typo.mono(10))
-                .foregroundStyle(palette.faint)
+            Chip(
+                label: "COMPACT",
+                active: compact,
+                activeFill: palette.selectionBg,
+                activeText: palette.selectionFg,
+                palette: palette
+            ) {
+                compact.toggle()
+            }
+            .accessibilityAddTraits(compact ? .isSelected : [])
+            .help("Toggle compact transcript rows")
         }
         .padding(.horizontal, 8)
         .frame(height: 20)
@@ -183,19 +199,10 @@ struct TranscriptPanel: View {
 
     private var emptyState: some View {
         VStack(spacing: 6) {
-            HStack(spacing: 6) {
-                Text(emptyTitle)
-                    .font(Typo.mono(10, .medium))
-                    .tracking(1.2)
-                    .foregroundStyle(palette.faint)
-                if !model.options.reducedMotion {
-                    TimelineView(.periodic(from: .now, by: 0.55)) { context in
-                        Text(blinkOn(context.date) ? "▍" : " ")
-                            .font(Typo.mono(11))
-                            .foregroundStyle(palette.accent)
-                    }
-                }
-            }
+            Text(emptyTitle)
+                .font(Typo.mono(10, .medium))
+                .tracking(1.2)
+                .foregroundStyle(palette.faint)
             Text(emptySubtitle)
                 .font(Typo.mono(9))
                 .foregroundStyle(palette.faint.opacity(0.8))
@@ -235,7 +242,8 @@ private struct TranscriptRowView: View {
     let row: TranscriptRow
     let palette: Palette
     let selected: Bool
-    let reducedMotion: Bool
+    let compact: Bool
+    let showSpeaker: Bool
     let maxWidth: CGFloat
     let onTap: () -> Void
     @State private var hovering = false
@@ -262,46 +270,22 @@ private struct TranscriptRowView: View {
                 .fill(palette.surface)
                 .frame(height: 1)
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, compact ? 1 : 3)
         .padding(.horizontal, 8)
         .frame(width: maxWidth, alignment: .leading)
     }
 
+    @ViewBuilder
     private func segmentRow(_ segment: TranscriptSegment) -> some View {
-        let badge = palette.badgeColor(segment.source)
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(segment.shiinaTimestamp)
-                    .font(Typo.mono(10))
-                    .foregroundStyle(palette.dim)
-                    .frame(width: 36, alignment: .leading)
-                Text(segment.shiinaDuration)
-                    .font(Typo.mono(10))
-                    .foregroundStyle(palette.faint)
-                    .frame(width: 32, alignment: .leading)
-                Badge(text: segment.source.shiinaBadge, foreground: badge.fg, background: badge.bg)
-                if let speaker = segment.shiinaSpeakerDisplay {
-                    HStack(spacing: 3) {
-                        Rectangle()
-                            .fill(palette.speakerColor(for: segment))
-                            .frame(width: 5, height: 5)
-                        Text(speaker)
-                            .font(Typo.mono(10))
-                            .foregroundStyle(palette.speakerColor(for: segment))
-                    }
-                }
-                if !segment.textFinal {
-                    Text("LIVE")
-                        .font(Typo.mono(9, .semibold))
-                        .tracking(0.8)
-                        .foregroundStyle(palette.accent)
-                }
-                Spacer(minLength: 0)
+        Group {
+            if compact {
+                compactRow(segment)
+            } else {
+                twoLineRow(segment)
             }
-            bodyText(segment)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.vertical, compact ? 2 : 5)
         .frame(width: maxWidth, alignment: .leading)
         .background(rowBackground)
         .overlay(alignment: .leading) {
@@ -316,38 +300,94 @@ private struct TranscriptRowView: View {
         .onHover { hovering = $0 }
     }
 
-    @ViewBuilder
-    private func bodyText(_ segment: TranscriptSegment) -> some View {
-        let text = TranscriptText.sanitize(segment.text)
-        let shown = text.isEmpty ? "…" : text
-        if segment.textFinal {
-            Text(shown)
-                .font(Typo.mono(13))
-                .lineSpacing(2)
-                .foregroundStyle(selected ? palette.selectionFg : palette.foreground)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-        } else {
-            TimelineView(.periodic(from: .now, by: 0.55)) { context in
-                let cursor = reducedMotion || blinkOn(context.date) ? "▍" : " "
-                partialBody(shown, cursor: cursor, selected: selected)
-                    .font(Typo.mono(13))
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+    private func twoLineRow(_ segment: TranscriptSegment) -> some View {
+        let badge = palette.badgeColor(segment.source)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(segment.shiinaTimestamp)
+                    .font(Typo.mono(10))
+                    .foregroundStyle(palette.dim)
+                    .frame(width: 36, alignment: .leading)
+                Text(segment.shiinaDuration)
+                    .font(Typo.mono(10))
+                    .foregroundStyle(palette.faint)
+                    .frame(width: 32, alignment: .leading)
+                Badge(text: segment.source.shiinaBadge, foreground: badge.fg, background: badge.bg)
+                if showSpeaker, let speaker = segment.shiinaSpeakerDisplay {
+                    speakerTag(segment, speaker: speaker)
+                }
+                liveTag(segment)
+                Spacer(minLength: 0)
             }
+            bodyText(segment)
         }
     }
 
-    private func partialBody(_ shown: String, cursor: String, selected: Bool) -> Text {
-        var body = AttributedString(shown)
-        body.foregroundColor =
-            selected ? palette.selectionFg : palette.foreground.opacity(0.92)
-        var cursorText = AttributedString(cursor)
-        cursorText.foregroundColor = palette.accent
-        body.append(cursorText)
-        return Text(body)
+    private func compactRow(_ segment: TranscriptSegment) -> some View {
+        let badge = palette.badgeColor(segment.source)
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(segment.shiinaTimestamp)
+                .font(Typo.mono(10))
+                .foregroundStyle(palette.dim)
+                .fixedSize()
+            Badge(text: segment.source.shiinaBadge, foreground: badge.fg, background: badge.bg)
+                .fixedSize()
+            if showSpeaker, let speaker = segment.shiinaSpeakerDisplay {
+                speakerTag(segment, speaker: speaker)
+            }
+            Text(bodyString(segment))
+                .font(Typo.mono(13))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .foregroundStyle(bodyColor(segment))
+                .textSelection(.enabled)
+            liveTag(segment)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func speakerTag(_ segment: TranscriptSegment, speaker: String) -> some View {
+        HStack(spacing: 3) {
+            Rectangle()
+                .fill(palette.speakerColor(for: segment))
+                .frame(width: 5, height: 5)
+            Text(speaker)
+                .font(Typo.mono(10))
+                .foregroundStyle(palette.speakerColor(for: segment))
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private func liveTag(_ segment: TranscriptSegment) -> some View {
+        if !segment.textFinal {
+            Text("LIVE")
+                .font(Typo.mono(9, .semibold))
+                .tracking(0.8)
+                .foregroundStyle(palette.accent)
+                .fixedSize()
+        }
+    }
+
+    private func bodyString(_ segment: TranscriptSegment) -> String {
+        let text = TranscriptText.sanitize(segment.text)
+        return text.isEmpty ? "…" : text
+    }
+
+    private func bodyColor(_ segment: TranscriptSegment) -> Color {
+        if selected { return palette.selectionFg }
+        return segment.textFinal ? palette.foreground : palette.foreground.opacity(0.92)
+    }
+
+    private func bodyText(_ segment: TranscriptSegment) -> some View {
+        Text(bodyString(segment))
+            .font(Typo.mono(13))
+            .lineSpacing(2)
+            .foregroundStyle(bodyColor(segment))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
     }
 
     private var rowBackground: Color {

@@ -195,7 +195,3 @@ struct LegendDot: View {
         }
     }
 }
-
-func blinkOn(_ date: Date, period: TimeInterval = 0.55) -> Bool {
-    Int(date.timeIntervalSinceReferenceDate / period) % 2 == 0
-}

@@ -66,7 +66,7 @@ public struct LaunchOptions: Sendable {
           --diarization MODE   off (default) | streaming
           --no-save            Keep transcript text in memory only
           --fps N              Repaint rate: 15 | 30 | 60 (default 30)
-          --reduced-motion     Disable blinking and pulsing animation
+          --reduced-motion     Disable meter and spectrum smoothing
           -h, --help           Show this help
           --version            Show version
 

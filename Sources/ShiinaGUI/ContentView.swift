@@ -1,5 +1,6 @@
-// Root layout: TUI pane grammar, with the AUDIO pane carrying the richer
-// graphs and the TRANSCRIPT pane becoming a scrollable feed.
+// Root layout: custom window chrome at the top edge, then the TUI pane
+// grammar, with the AUDIO pane carrying the richer graphs and the TRANSCRIPT
+// pane becoming a scrollable feed.
 
 import AppKit
 import SwiftUI
@@ -8,6 +9,12 @@ public struct ContentView: View {
     @Bindable var model: ShiinaAppModel
     @Environment(\.colorScheme) private var colorScheme
 
+    private static let chromeHeight: CGFloat = 31
+    private static let chromeRule: CGFloat = 1
+    private static let horizontalPadding: CGFloat = 14
+    private static let verticalPadding: CGFloat = 12
+    private static let gap: CGFloat = 10
+
     public init(model: ShiinaAppModel) {
         self.model = model
     }
@@ -15,13 +22,13 @@ public struct ContentView: View {
     public var body: some View {
         let palette = Palette.resolve(theme: model.options.theme, colorScheme: colorScheme)
         GeometryReader { geometry in
-            let horizontalPadding: CGFloat = 14
-            let verticalPadding: CGFloat = 12
-            let statusHeight: CGFloat = 24
-            let gap: CGFloat = 10
             let usable = max(
                 0,
-                geometry.size.height - verticalPadding * 2 - statusHeight - gap
+                geometry.size.height
+                    - Self.chromeHeight
+                    - Self.chromeRule
+                    - Self.verticalPadding * 2
+                    - Self.gap
             )
             let audioHeight = min(max(usable * 0.40, 248), 360)
 
@@ -29,16 +36,19 @@ public struct ContentView: View {
                 palette.background
                     .ignoresSafeArea()
                 VStack(spacing: 0) {
-                    VStack(spacing: gap) {
+                    WindowChrome(model: model, palette: palette)
+                        .frame(height: Self.chromeHeight)
+                    Rectangle()
+                        .fill(palette.surface)
+                        .frame(height: Self.chromeRule)
+                    VStack(spacing: Self.gap) {
                         AudioPanel(model: model, palette: palette)
                             .frame(height: audioHeight)
                         TranscriptPanel(model: model, palette: palette)
                     }
-                    StatusBar(model: model, palette: palette)
-                        .frame(height: statusHeight)
+                    .padding(.horizontal, Self.horizontalPadding)
+                    .padding(.vertical, Self.verticalPadding)
                 }
-                .padding(.horizontal, horizontalPadding)
-                .padding(.vertical, verticalPadding)
 
                 if model.hasErrorCard {
                     Color.black
@@ -47,9 +57,16 @@ public struct ContentView: View {
                     SetupCard(model: model, palette: palette)
                 }
             }
+            .overlay(Rectangle().strokeBorder(palette.border, lineWidth: 1))
         }
         .frame(minWidth: 900, minHeight: 620)
-        .background(palette.background)
+        .ignoresSafeArea(.container, edges: .top)
+        .background {
+            palette.background.ignoresSafeArea()
+        }
+        .background {
+            WindowConfigurator(palette: palette)
+        }
         .tint(palette.accent)
         .preferredColorScheme(preferredScheme)
         .onAppear {

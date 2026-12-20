@@ -30,6 +30,7 @@ struct ShiinaGUIApp: App {
         }
         .defaultSize(width: 1240, height: 840)
         .windowResizability(.contentMinSize)
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
         }

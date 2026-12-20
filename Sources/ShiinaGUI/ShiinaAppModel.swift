@@ -18,7 +18,6 @@ public final class ShiinaAppModel {
     public var filter: AudioSourceKind? {
         didSet { rebuildRows() }
     }
-    public var selectedSpectrumSource: AudioSourceKind = .remote
     public var selectedSegmentID: UUID?
 
     public internal(set) var configuration: SessionConfiguration
@@ -57,7 +56,6 @@ public final class ShiinaAppModel {
         self.options = options
         self.configuration = options.makeConfiguration()
         self.sessionID = configuration.sessionID
-        self.selectedSpectrumSource = Self.primarySource(for: configuration.remote)
         if let parseError = options.parseError {
             self.errorMessage = parseError
             self.errorCode = nil
@@ -79,14 +77,6 @@ public final class ShiinaAppModel {
         case .inputDevice: return "DEVICE"
         case .file: return "FILE"
         }
-    }
-
-    public var spectrumSources: [AudioSourceKind] {
-        var sources: [AudioSourceKind] = [primaryAudioSource, .microphone]
-        if primaryAudioSource != .file, audio.spectra[.file] != nil {
-            sources.append(.file)
-        }
-        return sources
     }
 
     public var filterSources: [AudioSourceKind] {
@@ -114,10 +104,6 @@ public final class ShiinaAppModel {
 
     public var micLabel: String {
         options.microphoneDeviceUID == nil ? "NO MIC" : "MIC"
-    }
-
-    public var diarizationLabel: String {
-        options.diarization == .streaming ? "DIAR" : "NO DIAR"
     }
 
     public var isLive: Bool { state == .running }

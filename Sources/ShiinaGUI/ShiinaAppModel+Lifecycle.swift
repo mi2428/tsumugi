@@ -30,7 +30,6 @@ extension ShiinaAppModel {
         let configuration = options.makeConfiguration()
         self.configuration = configuration
         self.sessionID = configuration.sessionID
-        selectedSpectrumSource = Self.primarySource(for: configuration.remote)
         let diarization: TsumugiNativeFactory.Diarization =
             options.diarization == .streaming ? .fluidLSEEND() : .off
         let newSession = TsumugiNativeFactory.makeSession(

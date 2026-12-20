@@ -64,7 +64,7 @@ struct PowerChart: View {
             x: 34,
             y: 6,
             width: max(1, size.width - 42),
-            height: max(1, size.height - 22)
+            height: max(1, size.height - 30)
         )
         drawGrid(context: &context, plot: plot)
         guard endNs > 0 else {
@@ -111,7 +111,7 @@ struct PowerChart: View {
                 Text(label)
                     .font(Typo.mono(10))
                     .foregroundStyle(palette.faint),
-                at: CGPoint(x: labelX, y: plot.maxY + 7),
+                at: CGPoint(x: labelX, y: plot.maxY + 5),
                 anchor: anchor
             )
         }
