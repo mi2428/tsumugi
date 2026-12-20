@@ -23,12 +23,19 @@ public struct SpectrumReading: Sendable, Equatable {
     public var bins: [Double]
     /// Session-relative time of the measured chunk (last frame's timestamp).
     public var atNs: Int64
+    /// Capture rate the bins span. Bins always cover 0 Hz..Nyquist; consumers
+    /// use this to label the frequency axis instead of assuming 48 kHz.
+    public var sampleRate: Double
 
-    public init(source: AudioSourceKind, streamID: UUID, bins: [Double], atNs: Int64) {
+    public init(
+        source: AudioSourceKind, streamID: UUID, bins: [Double], atNs: Int64,
+        sampleRate: Double = 48_000
+    ) {
         self.source = source
         self.streamID = streamID
         self.bins = bins
         self.atNs = atNs
+        self.sampleRate = sampleRate
     }
 }
 
@@ -326,10 +333,12 @@ public actor Session {
     /// cadence, ~20-50 Hz). Never journaled; read by RPC clients through the
     /// session.
     func reportSpectrum(
-        source: AudioSourceKind, streamID: UUID, bins: [Double], atNs: Int64
+        source: AudioSourceKind, streamID: UUID, bins: [Double], atNs: Int64,
+        sampleRate: Double
     ) async {
         latestSpectrum[streamID] = SpectrumReading(
-            source: source, streamID: streamID, bins: bins, atNs: atNs)
+            source: source, streamID: streamID, bins: bins, atNs: atNs,
+            sampleRate: sampleRate)
     }
 
     /// Latest volatile spectrum per active stream. Telemetry only; not

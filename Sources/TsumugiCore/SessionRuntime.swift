@@ -240,7 +240,7 @@ final class StreamWorker: @unchecked Sendable {
             samples: samples, sampleRate: sampleRate, channelCount: channelCount)
         await session.reportSpectrum(
             source: pipeline.source, streamID: pipeline.streamID, bins: spectrumBins,
-            atNs: sessionTimeNs)
+            atNs: sessionTimeNs, sampleRate: sampleRate)
         let last = state.withLock { $0.lastLevelEmitNs }
         guard sessionTimeNs - last >= 500_000_000 else { return }
         state.withLock { $0.lastLevelEmitNs = sessionTimeNs }
