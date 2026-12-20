@@ -251,3 +251,34 @@ extension TranscriptSegment {
         return "\(whole / 60)m\(String(format: "%02d", whole % 60))s"
     }
 }
+
+/// Formats segment start times as local wall-clock text for transcript rows.
+public enum TranscriptWallClock {
+    /// A Gregorian calendar pinned to the current time zone, reused across rows.
+    private static let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        return calendar
+    }()
+
+    /// Returns the session start plus the segment offset as 24-hour local `HH:mm:ss`,
+    /// or nil when the session start is unknown.
+    public static func format(startedAt: Date?, startNs: Int64) -> String? {
+        guard let startedAt else { return nil }
+        let offsetNs = Double(max(0, startNs))
+        let date = startedAt.addingTimeInterval(offsetNs / 1_000_000_000)
+        let parts = calendar.dateComponents([.hour, .minute, .second], from: date)
+        guard let hour = parts.hour, let minute = parts.minute, let second = parts.second else {
+            return nil
+        }
+        return String(format: "%02d:%02d:%02d", hour, minute, second)
+    }
+}
+
+extension TranscriptSegment {
+    /// Returns the segment's local wall-clock start as 24-hour `HH:mm:ss`, or nil
+    /// when the session start is unknown.
+    public func shiinaWallClock(startedAt: Date?) -> String? {
+        TranscriptWallClock.format(startedAt: startedAt, startNs: time.startNs)
+    }
+}

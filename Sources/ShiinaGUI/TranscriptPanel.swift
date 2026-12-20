@@ -144,6 +144,7 @@ struct TranscriptPanel: View {
                 selected: isSelected(row),
                 compact: compact,
                 showSpeaker: diarizationActive,
+                startedAt: model.startedAt,
                 maxWidth: width
             ) {
                 select(row)
@@ -244,6 +245,7 @@ private struct TranscriptRowView: View {
     let selected: Bool
     let compact: Bool
     let showSpeaker: Bool
+    let startedAt: Date?
     let maxWidth: CGFloat
     let onTap: () -> Void
     @State private var hovering = false
@@ -302,12 +304,19 @@ private struct TranscriptRowView: View {
 
     private func twoLineRow(_ segment: TranscriptSegment) -> some View {
         let badge = palette.badgeColor(segment.source)
+        let wallClock = segment.shiinaWallClock(startedAt: startedAt)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(segment.shiinaTimestamp)
                     .font(Typo.mono(10))
                     .foregroundStyle(palette.dim)
                     .frame(width: 36, alignment: .leading)
+                if let wallClock {
+                    Text(wallClock)
+                        .font(Typo.mono(10))
+                        .foregroundStyle(palette.faint)
+                        .frame(width: 52, alignment: .leading)
+                }
                 Text(segment.shiinaDuration)
                     .font(Typo.mono(10))
                     .foregroundStyle(palette.faint)
@@ -325,11 +334,18 @@ private struct TranscriptRowView: View {
 
     private func compactRow(_ segment: TranscriptSegment) -> some View {
         let badge = palette.badgeColor(segment.source)
+        let wallClock = segment.shiinaWallClock(startedAt: startedAt)
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(segment.shiinaTimestamp)
                 .font(Typo.mono(10))
                 .foregroundStyle(palette.dim)
                 .fixedSize()
+            if let wallClock {
+                Text(wallClock)
+                    .font(Typo.mono(10))
+                    .foregroundStyle(palette.faint)
+                    .fixedSize()
+            }
             Badge(text: segment.source.shiinaBadge, foreground: badge.fg, background: badge.bg)
                 .fixedSize()
             if showSpeaker, let speaker = segment.shiinaSpeakerDisplay {
@@ -337,9 +353,9 @@ private struct TranscriptRowView: View {
             }
             Text(bodyString(segment))
                 .font(Typo.mono(13))
-                .lineLimit(1)
-                .truncationMode(.tail)
                 .foregroundStyle(bodyColor(segment))
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
                 .textSelection(.enabled)
             liveTag(segment)
             Spacer(minLength: 0)
