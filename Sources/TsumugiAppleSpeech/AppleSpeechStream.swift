@@ -196,12 +196,16 @@ final class AppleSpeechStream: SpeechRecognitionStream, @unchecked Sendable {
         let startNs = offset + nsFromCM(result.range.start)
         let endNs = offset + nsFromCM(result.range.end)
         var tokens: [TimedToken] = []
+        var audioStartNs: Int64?
+        var audioEndNs: Int64?
         for run in result.text.runs {
             let word = String(result.text[run.range].characters)
             let confidence = run.transcriptionConfidence
             if let range = run.audioTimeRange {
                 let tokenStart = offset + nsFromCM(range.start)
                 let tokenEnd = offset + nsFromCM(range.end)
+                audioStartNs = min(audioStartNs ?? tokenStart, tokenStart)
+                audioEndNs = max(audioEndNs ?? tokenEnd, tokenEnd)
                 tokens.append(
                     TimedToken(
                         text: word, time: TimeSpan(startNs: tokenStart, endNs: tokenEnd),
@@ -213,9 +217,15 @@ final class AppleSpeechStream: SpeechRecognitionStream, @unchecked Sendable {
                         confidence: confidence))
             }
         }
+        // Volatile ranges start at the last committed point and can cover preceding silence.
+        // Per-word audio ranges mark the actual speech, so use their span when it is non-empty.
+        var range = TimeSpan(startNs: startNs, endNs: endNs)
+        if let audioStartNs, let audioEndNs, audioEndNs > audioStartNs {
+            range = TimeSpan(startNs: audioStartNs, endNs: audioEndNs)
+        }
         return ASRResult(
             source: source, streamID: streamID, epoch: 0,
-            range: TimeSpan(startNs: startNs, endNs: endNs),
+            range: range,
             text: String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines),
             isFinal: result.isFinal,
             tokens: tokens.isEmpty ? nil : tokens)
