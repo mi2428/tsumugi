@@ -11,6 +11,7 @@ let package = Package(
         .library(name: "TsumugiNative", targets: ["TsumugiNative"]),
         .executable(name: "tsumugi-dev", targets: ["TsumugiDevHarness"]),
         .executable(name: "tsumugi-worker", targets: ["TsumugiWorker"]),
+        .executable(name: "shiina-gui", targets: ["ShiinaGUIApp"]),
     ],
     dependencies: [
         // LS-EEND streaming diarization, Apache-2.0 code, MIT model weights (dihard3/100ms).
@@ -50,6 +51,12 @@ let package = Package(
         .executableTarget(name: "TsumugiDevHarness", dependencies: [
             "TsumugiNative", "TsumugiCore", "TsumugiStorage",
         ]),
+        // Native GUI client: direct library consumer with SwiftUI views.
+        .target(name: "ShiinaGUI", dependencies: [
+            "TsumugiCore", "TsumugiNative", "TsumugiAudio", "TsumugiAppleSpeech",
+        ]),
+        // Thin @main wrapper so the GUI model remains importable by tests.
+        .executableTarget(name: "ShiinaGUIApp", dependencies: ["ShiinaGUI"]),
         .testTarget(name: "TsumugiCoreTests", dependencies: ["TsumugiCore"]),
         .testTarget(name: "TsumugiAudioTests", dependencies: ["TsumugiAudio", "TsumugiCore"]),
         .testTarget(name: "TsumugiStorageTests", dependencies: ["TsumugiStorage", "TsumugiCore"]),
@@ -58,6 +65,7 @@ let package = Package(
         .testTarget(name: "TsumugiDevHarnessTests", dependencies: ["TsumugiDevHarness", "TsumugiNative"]),
         .testTarget(name: "TsumugiRPCTests", dependencies: ["TsumugiRPC", "TsumugiWorker", "TsumugiCore"]),
         .testTarget(name: "TsumugiIntegrationTests", dependencies: ["TsumugiNative", "TsumugiCore"]),
+        .testTarget(name: "ShiinaGUITests", dependencies: ["ShiinaGUI", "TsumugiCore", "TsumugiAudio"]),
     ],
     swiftLanguageModes: [.v6]
 )

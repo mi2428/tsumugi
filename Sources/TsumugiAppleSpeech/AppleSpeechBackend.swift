@@ -178,6 +178,14 @@ public final class AppleSpeechBackend: SpeechRecognitionBackend, Sendable {
         if let override = environment["SHIINA_TERMINAL_INFO_PLIST"] {
             return plistHasSpeechUsageDescription(override)
         }
+        // A GUI app is its own host: read the usage description from the
+        // running bundle instead of only inspecting a hosting terminal.
+        if let description = Bundle.main.object(
+            forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") as? String,
+            !description.isEmpty
+        {
+            return true
+        }
         if let bundleInfo = Bundle.main.url(forResource: "Info", withExtension: "plist")?.path,
             plistHasSpeechUsageDescription(bundleInfo)
         {
