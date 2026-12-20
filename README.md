@@ -107,10 +107,6 @@ Pass capture flags through `open`:
 $ make run-gui GUI_ARGS="--file $PWD/sample.m4a --no-save --theme latte"
 ```
 
-The GUI starts the session immediately.
-The status bar shows the capture route and elapsed time; `STOP` ends the session and `START` begins a fresh one.
-Click a transcript row to select it, use the `ALL` chip and the source chips that apply (`SYS`, `MIC`, `FILE`) to filter, and scroll up to pause follow mode (a `LIVE` button returns to the tail).
-
 For the complete GUI option list, run the bundled executable:
 
 ```console
