@@ -59,6 +59,10 @@ public struct TsumugiWarningCode: RawRepresentable, Codable, Sendable, Equatable
 
     /// Captured audio contains the user's own speakers echo (no AEC).
     public static let headsetRecommended = TsumugiWarningCode(rawValue: "headset.recommended")
+    /// Voice processing delivered no microphone audio (another app may hold
+    /// it); the raw microphone continues without echo cancellation.
+    public static let echoCancellationUnavailable = TsumugiWarningCode(
+        rawValue: "echo.cancellation.unavailable")
     /// The physical microphone is live even if the meeting app is muted.
     public static let micIndependentOfAppMute = TsumugiWarningCode(
         rawValue: "mic.independent.of.app.mute")

@@ -21,8 +21,10 @@ public enum TsumugiNativeFactory {
     }
 
     /// Build the platform components for a configuration. The remote capture
-    /// adapter follows the selection kind; the microphone always uses the
-    /// input-device adapter.
+    /// adapter follows the selection kind. The microphone uses Apple's
+    /// voice-processing I/O when the remote side is live audio, because the
+    /// speakers can be heard by the microphone, and the raw input-device
+    /// adapter for file input, which is never played into the room.
     public static func makeComponents(
         configuration: SessionConfiguration, diarization: Diarization = .off,
         filePace: FileAudioCapture.Pace = .realtime
@@ -36,8 +38,14 @@ public enum TsumugiNativeFactory {
         case .processIDs, .bundleID, .systemWide:
             remoteCapture = ProcessTapCapture()
         }
-        let micCapture: (any AudioCapture)? =
-            configuration.microphoneDeviceUID == nil ? nil : DeviceInputCapture()
+        let micCapture: (any AudioCapture)?
+        if configuration.microphoneDeviceUID == nil {
+            micCapture = nil
+        } else if case .file = configuration.remote {
+            micCapture = DeviceInputCapture()
+        } else {
+            micCapture = VoiceProcessingInputCapture()
+        }
         return SessionComponents(
             remoteCapture: remoteCapture, micCapture: micCapture,
             speech: AppleSpeechBackend(),

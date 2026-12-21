@@ -150,6 +150,10 @@ Capture system audio plus the built-in microphone without saving:
 $ ~/.local/bin/shiina --worker ~/.local/bin/tsumugi-worker --system --mic BuiltInMicrophoneDevice --no-save
 ```
 
+The microphone is captured through Apple's voice-processing I/O, the echo canceller FaceTime uses: macOS subtracts what the default output device is playing from the microphone signal, so meeting audio stays out of the microphone track.
+Cancellation is route-dependent, so audio played on a non-default output is not cancelled; microphone results that still match remote text are dropped as a backstop.
+If voice processing starts but delivers no microphone audio (another app may hold it), capture falls back to the raw microphone and reports `echo.cancellation.unavailable`.
+
 Capture from a file at full speed:
 
 ```console

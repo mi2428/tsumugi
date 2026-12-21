@@ -175,11 +175,12 @@ extension Session {
                         code: TsumugiWarningCode.micIndependentOfAppMute,
                         message: "the physical microphone stays live even when the meeting app mutes you; a headset avoids double pickup",
                         source: source, recoverable: true)))
+            if case .file = configuration.remote { return }
             emitSync(
                 .warning(
                     WarningPayload(
                         code: TsumugiWarningCode.headsetRecommended,
-                        message: "no echo cancellation is applied; use a headset when speakers are on",
+                        message: "microphone echo is cancelled through voice processing against the default output device; matching results are also dropped",
                         source: source, recoverable: true)))
         }
     }

@@ -1,7 +1,9 @@
 // Partial/final transcript assembler. Reference type owned by the
 // session actor: apply() updates the internal transcript state AND returns
 // the ops to broadcast. Finals are immutable once written; only speaker
-// attribution may revise them later (revision bump, text untouched).
+// attribution may revise them later (revision bump, text untouched), plus
+// one withdrawal: a microphone final that the remote copy later identifies
+// as speaker echo is removed, never rewritten.
 
 import Foundation
 
@@ -46,10 +48,22 @@ public final class TranscriptAssembler {
 
     /// Apply one recognizer result; returns the mutations to broadcast.
     /// Duplicate delivery of the same final (same range + text) is a no-op.
+    /// Microphone results that duplicate remote speech from the same moment
+    /// are speaker echo and never reach the transcript.
     @discardableResult
     public func apply(_ result: ASRResult) -> [AssemblerOp] {
         guard !result.text.isEmpty || result.isFinal else { return [] }
-        return result.isFinal ? applyFinal(result) : applyVolatile(result)
+        if result.source == .microphone,
+            MicEcho.matches(
+                result.text, at: result.range, references: remoteReferences(near: result.range))
+        {
+            return dropEcho(result)
+        }
+        var ops = result.isFinal ? applyFinal(result) : applyVolatile(result)
+        if result.isFinal, result.source == .remote {
+            ops.append(contentsOf: retractEcho(against: result))
+        }
+        return ops
     }
 
     /// Attach (or update) speaker attribution without touching text. Bumps
@@ -80,6 +94,52 @@ public final class TranscriptAssembler {
             return .upsert(updated)
         }
         return nil
+    }
+
+    /// Remote text still relevant to a microphone result at this moment. Only
+    /// live system capture can be heard through the speakers; file input is
+    /// never played into the room.
+    private func remoteReferences(near range: TimeSpan) -> [EchoReference] {
+        var references: [EchoReference] = []
+        func consider(_ segment: TranscriptSegment) {
+            guard segment.source == .remote,
+                abs(segment.time.startNs - range.startNs) <= MicEcho.maxStartSkewNs
+            else { return }
+            references.append(EchoReference(text: segment.text, range: segment.time))
+        }
+        finals.forEach(consider)
+        volatiles.values.forEach(consider)
+        return references
+    }
+
+    /// Echo never reaches the transcript; any partial of the same utterance
+    /// that surfaced before the remote text was ready goes with it.
+    private func dropEcho(_ result: ASRResult) -> [AssemblerOp] {
+        var ops: [AssemblerOp] = []
+        for segment in overlappingVolatiles(of: result) {
+            volatiles[segment.id] = nil
+            ops.append(
+                .remove(segmentID: segment.id, revision: segment.revision, source: segment.source))
+        }
+        return ops
+    }
+
+    /// A remote final landing after the microphone copy already surfaced
+    /// takes that copy back out: speakers and microphone heard one utterance.
+    private func retractEcho(against result: ASRResult) -> [AssemblerOp] {
+        let references = [EchoReference(text: result.text, range: result.range)]
+        func isEcho(_ segment: TranscriptSegment) -> Bool {
+            segment.source == .microphone
+                && MicEcho.matches(segment.text, at: segment.time, references: references)
+        }
+        let finalEchoes = finals.filter(isEcho)
+        let volatileEchoes = volatiles.values.filter(isEcho)
+        guard !finalEchoes.isEmpty || !volatileEchoes.isEmpty else { return [] }
+        finals.removeAll(where: isEcho)
+        for segment in volatileEchoes { volatiles[segment.id] = nil }
+        return (finalEchoes + volatileEchoes).map {
+            .remove(segmentID: $0.id, revision: $0.revision, source: $0.source)
+        }
     }
 
     private func applyFinal(_ result: ASRResult) -> [AssemblerOp] {
