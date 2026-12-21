@@ -155,6 +155,19 @@ public final class VoiceProcessingInputCapture: AudioCapture, Sendable {
                 message: "voice processing rejected the microphone selection",
                 underlying: "status \(setStatus)")
         }
+        // Enabling voice processing replaces this unit, so the selection can
+        // only be read back before it starts; afterwards the property is gone.
+        var selectedDevice = AudioObjectID(kAudioObjectUnknown)
+        var selectionSize = UInt32(MemoryLayout<AudioObjectID>.size)
+        let selectionStatus = AudioUnitGetProperty(
+            unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+            &selectedDevice, &selectionSize)
+        guard selectionStatus == noErr, selectedDevice == device else {
+            throw TsumugiError(
+                code: .captureFailed,
+                message: "voice processing did not accept the selected microphone",
+                underlying: "status \(selectionStatus)")
+        }
         do {
             try input.setVoiceProcessingEnabled(true)
         } catch {
